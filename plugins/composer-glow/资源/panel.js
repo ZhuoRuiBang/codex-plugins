@@ -76,24 +76,22 @@ module.exports = function mountPanel(shadow, appearance, { edit, flush, onRefres
   choices(panel, '边框效果', appearance.modes, 'mode');
   const picker = mountPalettes(div(panel, 'cg-palettes'), appearance, { edit, flush, preview, change });
   inputs.push(picker.update);
-  for (const [key, name, unit] of [
-    ['width','边框粗细',' px'], ['seconds','每圈用时',' 秒']
-  ]) {
-    const row = element(panel, 'label', 'setting');
-    element(row, 'span', '', name);
-    const input = element(row, 'input');
-    input.type = 'range';
-    Object.assign(input, appearance.ranges[key]);
-    const out = element(row, 'output');
-    input.oninput = () => edit({ [key]: input.valueAsNumber }, true);
-    input.onchange = flush;
-    inputs.push((draft, busy) => {
-      if (input.valueAsNumber !== draft[key]) input.value = draft[key];
-      input.disabled = busy || draft.mode === 'off' || (key === 'seconds' && draft.mode === 'static');
-      out.textContent = draft[key] + unit;
-      input.setAttribute('aria-valuetext', out.textContent);
-    });
-  }
+  const row = element(panel, 'label', 'setting');
+  element(row, 'span', '', '边框粗细');
+  const width = element(row, 'input');
+  width.type = 'range';
+  label(width, '边框粗细');
+  Object.assign(width, appearance.ranges.width);
+  const out = element(row, 'output');
+  width.oninput = () => edit({ width:width.valueAsNumber }, true);
+  width.onchange = flush;
+  inputs.push((draft, busy) => {
+    if (width.valueAsNumber !== draft.width) width.value = draft.width;
+    width.disabled = busy || draft.mode === 'off';
+    out.textContent = draft.width + ' px';
+    width.setAttribute('aria-valuetext', out.textContent);
+  });
+  inputs.push(mountSpeedCurve(div(panel, 'cg-curve'), appearance, { edit, flush }));
   const direction = div(panel, 'row');
   element(direction, 'span', '', '流动方向');
   choices(direction, '方向', [['顺时针',false],['逆时针',true]], 'reverse').classList.add('direction');

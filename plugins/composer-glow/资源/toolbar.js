@@ -22,6 +22,15 @@ module.exports = function mountToolbar(appearance, css, mountPanel) {
   }
 
   const preview = new CSSStyleSheet();
+  const flow = watchGlowFlow(appearance);
+  function setSpeed(speed) {
+    saved = { ...saved, speed };
+    // 其他窗口或对话刚改过速度。优先保留本窗口正在拖动、等待保存的点。
+    if (edited.has('speed') || pending?.fields?.includes('speed')) return;
+    draft = { ...draft, speed };
+    flow.setSpeed(speed);
+    if (mounted) render();
+  }
   let pair = null, paletteRequest = null;
   function previewPair(colors) {
     if (stopped) return;
@@ -36,10 +45,12 @@ module.exports = function mountToolbar(appearance, css, mountPanel) {
     });
   }
   function clearPreview() {
+    flow.setSpeed(saved.speed);
     if (document.adoptedStyleSheets.includes(preview))
       document.adoptedStyleSheets = document.adoptedStyleSheets.filter(sheet => sheet !== preview);
   }
   function showDraft() {
+    flow.setSpeed(draft.speed);
     const vars = appearance.variables(pair ? { ...draft, ...pair } : draft);
     const rules = appearance.variableNames.map(name => {
       const key = '--cg-' + name;
@@ -55,7 +66,7 @@ module.exports = function mountToolbar(appearance, css, mountPanel) {
   let busy = false, deliver = null, pending = null, stopped = false;
   let mounted = false, refreshQueued = false, saveTimer = 0, noteTimer = 0;
   const isOpen = () => panel.matches(':popover-open');
-  const differs = value => Object.keys(value).some(key => draft[key] !== value[key]);
+  const differs = value => appearance.differs(draft, value);
   function render(message = '') {
     renderInputs(draft, busy);
     reset.disabled = busy || !!paletteRequest || !differs(appearance.defaults);
@@ -73,9 +84,12 @@ module.exports = function mountToolbar(appearance, css, mountPanel) {
     const value = appearance.validate({ ...draft, ...change });
     if (!differs(value)) return;
     draft = value;
-    for (const key of Object.keys(change)) edited.add(key);
+    const fields = Object.keys(change);
+    for (const key of fields) edited.add(key);
     alert.textContent = '';
-    showDraft();
+    // 拖动曲线只更新光点的关键帧，避免反复替换文档样式表。
+    if (fields.length === 1 && fields[0] === 'speed') flow.setSpeed(draft.speed);
+    else showDraft();
     clearTimeout(saveTimer);
     if (continuous) {
       saveTimer = setTimeout(flush, 220);
@@ -119,6 +133,7 @@ module.exports = function mountToolbar(appearance, css, mountPanel) {
       deliver = resolve;
       busy = false;
       if (!mounted) {
+        setSpeed(reply.speed);
         // 连接端明确开始接收操作后才挂载，避免初始化中途卸载留下孤立的按钮。
         window.addEventListener('resize', schedule);
         schedule();
@@ -185,7 +200,7 @@ module.exports = function mountToolbar(appearance, css, mountPanel) {
     }
   });
   panel.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && !e.isComposing) {
+    if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       panel.hidePopover();
       trigger.focus();
@@ -279,6 +294,7 @@ module.exports = function mountToolbar(appearance, css, mountPanel) {
   function dispose() {
     if (stopped) return;
     stopped = true;
+    flow.dispose();
     observer.disconnect();
     resize.disconnect();
     window.removeEventListener('resize', schedule);
@@ -292,5 +308,5 @@ module.exports = function mountToolbar(appearance, css, mountPanel) {
     if (isOpen()) panel.hidePopover();
     host.remove();
   }
-  return { next, dispose };
+  return { next, setSpeed, dispose };
 };

@@ -17,7 +17,14 @@ const options = {
     description:'只替换两束光的颜色。可选' + [...colors.keys()].join('、') + '，或 glow_status 返回的自定义配色名称。' },
   first: { ...hex, description:'第一束光的颜色。' },
   second: { ...hex, description:'第二束光的颜色。' },
-  seconds: rangeSchema(ranges.seconds, '每圈秒数，数值越大转得越慢。'),
+  speed: {
+    description:'匀速用 140 至 840 的整数，单位 px/s，默认 300。4 秒循环曲线用 4 个 [秒, 速度] 点，从 0 秒开始，时间步长 0.1 秒，相邻间隔至少 0.4 秒，第 4 秒自动接回起点。',
+    anyOf:[
+      rangeSchema(ranges.speed, '匀速'),
+      { type:'array', minItems:4, maxItems:4,
+        items:{ type:'array', minItems:2, maxItems:2, items:{ type:'number' } } }
+    ]
+  },
   width: rangeSchema(ranges.width, '边框粗细，单位 px。'),
   reverse: { type:'boolean', description:'逆时针为 true，顺时针为 false。' },
   mode: { type:'string', enum:modes.map(([, value]) => value), description:'流光、静态描边或隐藏。' },

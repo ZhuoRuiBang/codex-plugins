@@ -8,8 +8,11 @@
   <link rel="stylesheet" href="composer-glow.css">
   <link rel="stylesheet" href="flow.css">
   <link rel="stylesheet" href="palettes.css">
+  <link rel="stylesheet" href="curve.css">
   <script src="appearance.js"></script>
+  <script src="flow.js"></script>
   <script src="palettes.js"></script>
+  <script src="curve.js"></script>
   <style>
     :root { color-scheme: light dark }
     body {
@@ -399,8 +402,7 @@
       <input type="range" id="width">
     </div>
     <div>
-      <label class="row-title" for="seconds">每圈用时 <output for="seconds"></output></label>
-      <input type="range" id="seconds">
+      <div class="cg-curve"></div>
       <p class="reduce">当前设备设置只显示静态边框。</p>
     </div>
   </fieldset>
@@ -529,9 +531,9 @@
   update();
 
   const { defaults, ranges, modes, validate, variables } = GlowAppearance;
-  for (const [key, range] of Object.entries(ranges)) {
-    Object.assign(get("#" + key), range, { value: defaults[key] });
-  }
+  const flow = watchGlowFlow(GlowAppearance);
+  const width = Object.assign(get("#width"), ranges.width, { value:defaults.width });
+  const renderCurve = mountSpeedCurve(get(".cg-curve"), GlowAppearance, { edit, flush:flushSave });
   const controls = get(".preferences");
   const hint = get(".footer .hint");
   const retry = get("#retry");
@@ -563,7 +565,7 @@
       finally { busy = false; renderPreferences(); }
     }
   });
-  const differs = value => Object.keys(defaults).some(key => draft[key] !== value[key]);
+  const differs = value => GlowAppearance.differs(draft, value);
   function message(text, error = false) {
     hint.textContent = text;
     hint.toggleAttribute("data-error", error);
@@ -575,13 +577,11 @@
     applied = vars;
     const match = picker.update(draft, busy || !!readError);
     get("#palette-name").textContent = previewPair ? "预览中" : match;
-    for (const key of ["width", "seconds"]) {
-      const input = get("#" + key);
-      if (input.value !== String(draft[key])) input.value = draft[key];
-      const label = key === "width" ? draft.width + " px" : draft.seconds.toFixed(1) + " 秒";
-      get('output[for="' + key + '"]').textContent = label;
-      if (input.type === "range") input.setAttribute("aria-valuetext", label);
-    }
+    if (width.valueAsNumber !== draft.width) width.value = draft.width;
+    get('output[for="width"]').textContent = draft.width + " px";
+    width.setAttribute("aria-valuetext", draft.width + " px");
+    renderCurve(draft, busy || !!readError);
+    flow.setSpeed(draft.speed);
     get("#mode").querySelectorAll("button").forEach(button => {
       button.setAttribute("aria-pressed", String(button.dataset.value === draft.mode));
     });
@@ -590,8 +590,7 @@
       button.setAttribute("aria-pressed", String((button.dataset.value === "reverse") === draft.reverse));
       button.disabled = !moving;
     });
-    get("#width").disabled = draft.mode === "off";
-    get("#seconds").disabled = !moving;
+    width.disabled = draft.mode === "off";
     get(".motion").hidden = !moving;
     get("#restore").disabled = busy || (readError ? readError.status !== 422 : !differs(defaults));
     controls.disabled = busy || !!readError;
@@ -641,10 +640,7 @@
   controls.addEventListener("change", flushSave);
   window.addEventListener("pagehide", flushSave);
   document.addEventListener("visibilitychange", () => { if (document.hidden) flushSave(); });
-  controls.addEventListener("input", event => {
-    const input = event.target;
-    if (input.type === "range") edit({ [input.id]: input.valueAsNumber }, true);
-  });
+  width.oninput = () => edit({ width:width.valueAsNumber }, true);
   for (const [label, mode] of modes) {
     const button = document.createElement("button");
     button.type = "button";

@@ -18,8 +18,8 @@ if (!isInstalledPlugin(require('../plugin.json').version)) {
 const prefix = '/' + randomBytes(24).toString('hex') + '/';
 const pages = new Map([
   [prefix, ['text/html', '管理面板.html']],
-  ...[...layers, 'palettes.css'].map(name => [prefix + name, ['text/css', name]]),
-  ...['appearance.js', 'palettes.js'].map(name => [prefix + name, ['text/javascript', name]])
+  ...[...layers, 'palettes.css', 'curve.css'].map(name => [prefix + name, ['text/css', name]]),
+  ...['appearance.js', 'flow.js', 'palettes.js', 'curve.js'].map(name => [prefix + name, ['text/javascript', name]])
 ]);
 for (const [route, [type, name]] of pages) {
   const path = join(__dirname, name);

@@ -3,16 +3,16 @@
 // 浏览器预览、设置保存和桌面会话共用同一套限制。偏好文件中不接受 CSS 代码。
 const GlowAppearance = (() => {
   const defaults = Object.freeze({
-    first: '#59eaff', second: '#d0a1ff', seconds: 5.6, width: 1,
+    first: '#59eaff', second: '#d0a1ff', speed: 300, width: 1,
     reverse: false, mode: 'animated'
   });
   const ranges = {
     width: { min: 1, max: 3, step: 0.5 },
-    seconds: { min: 2, max: 12, step: 0.1 }
+    speed: { min: 140, max: 840, step: 1 }
   };
   const modes = [['流光', 'animated'], ['静态', 'static'], ['隐藏', 'off']];
   const variableNames = [
-    'rail', 'a', 'b', 'tail-a', 'tail-b', 'width', 'period', 'delay', 'display', 'still', 'flip'
+    'rail', 'a', 'b', 'tail-a', 'tail-b', 'width', 'display', 'still', 'flip'
   ];
   const palettes = [
     ['青紫 · 默认', defaults.first, defaults.second],
@@ -50,23 +50,51 @@ const GlowAppearance = (() => {
       Number.isInteger(value * (1 / step));
   }
 
+  // 匀速只存一个数。曲线存四个 [秒, px/s] 点，末端复用起点，避免循环断开。
+  function validSpeed(speed) {
+    if (!Array.isArray(speed)) return inRange(speed, ranges.speed);
+    if (speed.length !== 4) return false;
+    let last = -4;
+    for (const point of speed) {
+      if (!Array.isArray(point) || point.length !== 2 || !inRange(point[1], ranges.speed) ||
+          !inRange(point[0], { min:0, max:3.6, step:0.1 }) || point[0] * 10 - last < 4) return false;
+      last = point[0] * 10;
+    }
+    return speed[0][0] === 0;
+  }
+  function speedPoints(speed) {
+    const points = Array.isArray(speed) ? speed.map(p => [...p]) : [0, 1, 2, 3].map(t => [t, speed]);
+    return [...points, [4, points[0][1]]];
+  }
+  const sameSpeed = (a, b) => a === b ||
+    (Array.isArray(a) && Array.isArray(b) && JSON.stringify(a) === JSON.stringify(b));
+  const differs = (a, b) => Object.keys(defaults).some(key =>
+    key === 'speed' ? !sameSpeed(a.speed, b.speed) : a[key] !== b[key]);
+
   function validate(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
         Object.keys(raw).length !== Object.keys(defaults).length ||
         !Object.keys(defaults).every(key => Object.hasOwn(raw, key)) ||
         !hex(raw.first) || !hex(raw.second) ||
-        !inRange(raw.seconds, ranges.seconds) || !inRange(raw.width, ranges.width) ||
+        !validSpeed(raw.speed) || !inRange(raw.width, ranges.width) ||
         typeof raw.reverse !== 'boolean' || !modes.some(([, value]) => value === raw.mode)) {
       throw new Error('流光设置无效，请恢复默认后重新保存。');
     }
     return { first: raw.first.toLowerCase(), second: raw.second.toLowerCase(),
-      seconds: raw.seconds, width: raw.width, reverse: raw.reverse, mode: raw.mode };
+      speed: raw.speed, width: raw.width, reverse: raw.reverse, mode: raw.mode };
   }
 
-  // 首版稳定磁盘格式是 1.2 的六个字段。1.3 继续写同样的格式，旧窗口也能读取。
-  // 只在读文件时补齐早期缺失的方向和模式。将来新增格式在此迁移，未知格式禁止写回。
+  // 仅读取时迁移旧设置。未知格式和同时带有两种速度字段的文件禁止覆盖。
   class UnsupportedPreferences extends Error {}
   function readPreferences(raw) {
+    if (raw && Object.hasOwn(raw, 'seconds') && !Object.hasOwn(raw, 'speed')) {
+      const { seconds, ...rest } = raw;
+      // 旧设置没有记录输入框尺寸，以旧默认 5.6 秒对应 300 px/s 换算。
+      const step = ranges.speed.step;
+      const speed = inRange(seconds, { min:2, max:12, step:0.1 })
+        ? Math.round(1680 / seconds / step) * step : NaN;
+      raw = { ...rest, speed };
+    }
     if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
         Object.keys(raw).some(key => !Object.hasOwn(defaults, key))) {
       throw new UnsupportedPreferences('请使用支持此格式的流光版本，原设置已保留。');
@@ -75,7 +103,7 @@ const GlowAppearance = (() => {
   }
 
   function variables(raw) {
-    const { first, second, seconds, width, reverse, mode } = validate(raw);
+    const { first, second, width, reverse, mode } = validate(raw);
     const vars = {};
     if (first !== defaults.first || second !== defaults.second) {
       vars['--cg-rail'] = 'linear-gradient(110deg, ' + first + ', ' + second + ')';
@@ -85,10 +113,6 @@ const GlowAppearance = (() => {
       vars['--cg-tail-b'] = second + 'bb';
     }
     if (width !== defaults.width) vars['--cg-width'] = width + 'px';
-    if (seconds !== defaults.seconds) {
-      vars['--cg-period'] = seconds + 's';
-      vars['--cg-delay'] = (-seconds * 0.17).toFixed(3) + 's';
-    }
     if (mode === 'off') vars['--cg-display'] = 'none';
     if (mode !== 'animated') vars['--cg-still'] = 'none';
     else if (reverse) vars['--cg-flip'] = 'scaleX(-1)';
@@ -101,7 +125,7 @@ const GlowAppearance = (() => {
   }
   return {
     defaults, palettes, paletteLimit, validatePalettes, ranges, modes, variableNames, validate, variables, stylesheet,
-    readPreferences, UnsupportedPreferences
+    readPreferences, UnsupportedPreferences, speedPoints, sameSpeed, differs
   };
 })();
 if (typeof module !== 'undefined') module.exports = GlowAppearance;

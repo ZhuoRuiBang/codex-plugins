@@ -47,7 +47,7 @@ function mountPalettes(root, appearance, { edit, flush, preview, change }) {
     // 已经手调过颜色时可以直接收藏，否则从一组独立的双色开始。
     pair = selected || builtins.some(matches) ? { first:'#ff8566', second:'#429dff' } :
       { first:draft.first, second:draft.second };
-    name.value = '';
+    (host || editor).prepend(name);
     showError('');
     update();
     preview(pair);
@@ -56,22 +56,26 @@ function mountPalettes(root, appearance, { edit, flush, preview, change }) {
   add.setAttribute('aria-label', '新增自定义配色');
   const custom = group('custom-swatches', '已保存的自定义配色');
   const editor = group('custom-bar', '新增配色');
-  const name = make(editor, 'input');
+  // 让宿主的键盘处理器看得到真正的文本框。只在编辑时将它投影到浮层。
+  const tree = root.getRootNode();
+  const host = tree instanceof ShadowRoot ? tree.host : null;
+  const name = document.createElement('input');
+  if (host) make(editor, 'slot').name = name.slot = 'cg-palette-name';
   name.type = 'text';
   name.maxLength = 24;
   name.placeholder = '配色名称（选填）';
   name.setAttribute('aria-label', name.placeholder);
   name.autocomplete = 'off';
   name.oninput = () => showError('');
-  button(editor, '', '取消', () => cancel(true));
+  const cancelButton = button(editor, '', '取消', () => cancel(true));
   function savePair() {
     let number = 1;
     while (list.some(item => item.name === '配色 ' + number)) number++;
     commit('add', { name:name.value.trim() || '配色 ' + number, ...pair });
   }
-  button(editor, 'save', '保存', savePair);
+  const saveButton = button(editor, 'save', '保存', savePair);
   name.onkeydown = e => {
-    if (e.key === 'Enter' && e.isTrusted && !e.isComposing) {
+    if (e.key === 'Enter' && e.isTrusted && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       savePair();
     }
@@ -124,7 +128,7 @@ function mountPalettes(root, appearance, { edit, flush, preview, change }) {
       item.el.setAttribute('aria-pressed', String(!pair && matches(item)));
       item.el.disabled = busy || saving || !!pair;
     }
-    for (const el of [add, remove, ...editor.children]) el.disabled = busy || saving;
+    for (const el of [add, remove, name, cancelButton, saveButton]) el.disabled = busy || saving;
     for (const { input, key, code } of inputs) {
       const color = (pair || draft)[key];
       if (input.value !== color) input.value = color;
@@ -134,10 +138,15 @@ function mountPalettes(root, appearance, { edit, flush, preview, change }) {
     currentName = selected?.name || builtins.find(matches)?.name || '自定义';
     return currentName;
   }
+  function endEdit() {
+    pair = null;
+    name.value = '';
+    name.remove();
+  }
   function cancel(focus = false) {
     remove.textContent = '移除';
     if (!pair) return false;
-    pair = null;
+    endEdit();
     showError('');
     update();
     preview(null);
@@ -153,7 +162,7 @@ function mountPalettes(root, appearance, { edit, flush, preview, change }) {
       const result = await change({ type, palette }, list);
       setList(result);
       if (type === 'add') {
-        pair = null;
+        endEdit();
         // 即使请求期间收起浮层，也完成已确认的应用操作。
         edit({ first:palette.first, second:palette.second }, false, true);
       }
@@ -166,7 +175,7 @@ function mountPalettes(root, appearance, { edit, flush, preview, change }) {
     }
   }
   root.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && !e.isComposing && !saving && cancel(true)) {
+    if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229 && !saving && cancel(true)) {
       e.stopPropagation();
       e.preventDefault();
     }

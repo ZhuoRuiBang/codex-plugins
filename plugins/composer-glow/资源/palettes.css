@@ -22,11 +22,16 @@
 .cg-palettes .active-name {
   flex:1; min-width:0; margin-left:6px; overflow:hidden; text-overflow:ellipsis; color:var(--dim); font-size:12px;
 }
-.cg-palettes .custom-bar input {
-  flex:1; min-width:0; height:30px; padding:0 8px; font:inherit; cursor:text;
-  background:transparent; color:inherit; border:1px solid var(--edge); border-radius:8px;
+.cg-palettes .custom-bar input, .custom-bar slot::slotted(input) {
+  flex:1; min-width:0; height:30px; margin:0; box-sizing:border-box;
+  font:inherit; cursor:text; user-select:text; -webkit-app-region:no-drag;
+  background:transparent; color:inherit; caret-color:var(--action);
+  /* 投影的输入框也受宿主页面的表单样式影响。 */
+  padding:0 8px !important; border:1px solid var(--edge) !important; border-radius:8px !important;
 }
 .cg-palettes .custom-bar input::placeholder {color:var(--dim)}
+.custom-bar slot::slotted(input)::placeholder {color:var(--dim)}
+.custom-bar slot::slotted(input:focus-visible) {outline:2px solid var(--action); outline-offset:2px}
 :is(.panel,#cg-preview) .custom-bar button {padding:0 7px; font-size:12px; min-width:0}
 :is(.panel,#cg-preview) .custom-bar :is(.add,.save) {color:var(--action); font-weight:550; gap:4px}
 .cg-palettes .add::before {

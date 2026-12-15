@@ -124,10 +124,10 @@ function runSession(name) {
   const release = sessionRelease();
   const original = loadStylesheet();
   const readAsset = file => fs.readFileSync(join(__dirname, file), 'utf8');
-  const toolbarCss = readAsset('toolbar.css') + '\n' + readAsset('palettes.css');
+  const toolbarCss = ['toolbar.css', 'palettes.css', 'curve.css'].map(readAsset).join('\n');
   // 保留此会话启动时的组件快照，避免更新时混用两个版本的浮层代码。
   const toolbarSource = [
-    '(() => {', readAsset('appearance.js'), readAsset('palettes.js'),
+    '(() => {', readAsset('appearance.js'), readAsset('flow.js'), readAsset('palettes.js'), readAsset('curve.js'),
     'return (' + mountToolbar.toString() + ')(GlowAppearance, ' +
       JSON.stringify(toolbarCss) + ', (' + mountPanel.toString() + '));',
     '})()'
@@ -144,9 +144,20 @@ function runSession(name) {
   let nextId = 0, closed = false;
   let stylesheet = original, current = appearance.defaults, removed = false;
   function setAppearance(settings, source) {
+    if (closed || removed) return;
+    // 只在保存的速度发生变化时通知其他窗口，不为曲线重写整张样式表。
+    if (!appearance.sameSpeed(settings.speed, current.speed)) {
+      for (const [sid, { controller }] of sessions) {
+        if (sid === source || !controller) continue;
+        void request('Runtime.callFunctionOn', {
+          objectId:controller, functionDeclaration:'function (speed) { this.setSpeed(speed); }',
+          arguments:[{ value:settings.speed }], silent:true
+        }, sid).catch(() => {});
+      }
+    }
     current = settings;
     const next = appearance.stylesheet(original, settings);
-    if (next === stylesheet || closed || removed) return;
+    if (next === stylesheet) return;
     stylesheet = next;
     for (const sid of sessions.keys()) if (sid !== source) void apply(sid);
     // 发起调整的窗口写入正式样式后再撤掉预览，防止短暂跳回旧色。
@@ -240,7 +251,7 @@ function runSession(name) {
       case 'save': {
         const settings = controls.saveAppearance(event.settings, event.fields);
         await setAppearance(settings, sid);
-        return { settings };
+        return { settings:current };
       }
       case 'status': {
         // 详细诊断只留给安装工具，浮层只展示对下次打开的影响。
@@ -280,7 +291,7 @@ function runSession(name) {
       if (!live() || exceptionDetails || !result?.objectId) throw new Error('浮层未初始化');
       const objectId = result.objectId;
       state.controller = objectId;
-      let reply = null;
+      let reply = { speed:current.speed };
       while (live()) {
         const next = await request('Runtime.callFunctionOn', {
           objectId, functionDeclaration: 'function (reply) { return this.next(reply); }',
