@@ -76,7 +76,7 @@ function observeAppearance(onChange, onRemoved) {
 if (process.argv[2] === '--session' && process.send) {
   runSession(process.argv[3]);
 } else if (!['ChatGPT', 'Codex'].includes(process.argv[2]) || !hasSessionLockFile()) {
-  console.error('请通过「流光管理」启动。');
+  console.error('请启用「输入框流光」插件后从官方图标打开 Codex。');
   process.exitCode = 1;
 } else {
   const worker = spawn(process.execPath, [__filename, '--session', process.argv[2]], {
@@ -86,7 +86,7 @@ if (process.argv[2] === '--session' && process.send) {
   worker.unref();
   let done = false;
   const deadline = setTimeout(() => report({
-    error: '等待 35 秒后仍未收到样式确认。请检查输入框和「流光管理」中的状态记录。'
+    error: '等待 35 秒后仍未收到样式确认。请检查输入框，或向「输入框流光」发送「查看流光状态」。'
   }), 35000);
   worker.once('message', report);
   worker.once('error', () => report({ error: '无法启动本地样式进程。' }));
@@ -120,14 +120,14 @@ function runSession(name) {
     clearTimeout(fallbackReport);
     process.send(result, () => {});
   }
-  if (!['ChatGPT', 'Codex'].includes(name)) return notify({ error: '请通过「流光管理」启动。' });
+  if (!['ChatGPT', 'Codex'].includes(name)) return notify({ error: '请从官方图标打开 Codex。' });
   const release = sessionRelease();
   const original = loadStylesheet();
-  const toolbarCss = fs.readFileSync(join(__dirname, 'toolbar.css'), 'utf8');
-  const settingsSource = fs.readFileSync(join(__dirname, 'appearance.js'), 'utf8');
+  const readAsset = file => fs.readFileSync(join(__dirname, file), 'utf8');
+  const toolbarCss = readAsset('toolbar.css') + '\n' + readAsset('palettes.css');
   // 保留此会话启动时的组件快照，避免更新时混用两个版本的浮层代码。
   const toolbarSource = [
-    '(() => {', settingsSource,
+    '(() => {', readAsset('appearance.js'), readAsset('palettes.js'),
     'return (' + mountToolbar.toString() + ')(GlowAppearance, ' +
       JSON.stringify(toolbarCss) + ', (' + mountPanel.toString() + '));',
     '})()'
@@ -222,6 +222,10 @@ function runSession(name) {
   }
 
   const isApp = url => typeof url === 'string' && url.startsWith('app://-/');
+  function paletteState() {
+    try { return { palettes: controls.readPalettes() }; }
+    catch (error) { return { paletteError: error.message }; }
+  }
   // 只接收本机浮层的固定操作，不把文件、命令或调试接口暴露给页面。
   async function toolbarAction(event, sid) {
     if (removed) return { removed: true };
@@ -230,7 +234,9 @@ function runSession(name) {
         notify({ message: styled + '右上角流光入口已就绪。' });
         return { settings: current, release: release() };
       case 'read':
-        return { settings: current, release: release() };
+        return { settings: current, release: release(), ...paletteState() };
+      case 'palette':
+        return { result: controls.changePalette(event.action) };
       case 'save': {
         const settings = controls.saveAppearance(event.settings, event.fields);
         await setAppearance(settings, sid);
@@ -239,8 +245,9 @@ function runSession(name) {
       case 'status': {
         // 详细诊断只留给安装工具，浮层只展示对下次打开的影响。
         const { installed, enabled, running } = await controls.manage(null);
-        if (!installed || !enabled) return { status: '下次打开时不会自动加载', release: release(false) };
-        return { status: running ? '运行正常' : '自动加载暂不可用', release: release(running) };
+        const status = !installed || !enabled ? '下次打开时不会自动加载' :
+          running ? '运行正常' : '自动加载暂不可用';
+        return { status, release: release(installed && enabled && running), ...paletteState() };
       }
       default:
         throw new Error('未知的流光操作。');

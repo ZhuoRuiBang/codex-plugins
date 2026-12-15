@@ -4,7 +4,7 @@
       "command": "/bin/zsh",
       "args": [
         "-f",
-        "./流光管理.command",
+        "./bootstrap.zsh",
         "mcp"
       ],
       "cwd": "."

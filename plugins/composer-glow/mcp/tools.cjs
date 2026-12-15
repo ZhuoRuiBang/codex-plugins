@@ -13,7 +13,8 @@ const colors = new Map(palettes.map(([title, first, second]) =>
   [title.split(' · ')[0], { first, second }]));
 const hex = { type:'string', pattern:'^#[0-9a-fA-F]{6}$' };
 const options = {
-  preset: { type:'string', enum:[...colors.keys()], description:'只替换两束光的颜色。' },
+  preset: { type:'string', minLength:1, maxLength:24,
+    description:'只替换两束光的颜色。可选' + [...colors.keys()].join('、') + '，或 glow_status 返回的自定义配色名称。' },
   first: { ...hex, description:'第一束光的颜色。' },
   second: { ...hex, description:'第二束光的颜色。' },
   seconds: rangeSchema(ranges.seconds, '每圈秒数，数值越大转得越慢。'),
@@ -43,7 +44,7 @@ const tools = [
   }
 ];
 
-function patchAppearance(args) {
+function patchAppearance(args, custom) {
   const keys = Object.keys(args);
   if (!keys.length) throw new Error('请指定要调整的外观。');
   if (Object.hasOwn(args, 'reset')) {
@@ -51,15 +52,27 @@ function patchAppearance(args) {
     return defaults;
   }
   const { preset, ...overrides } = args;
-  if (preset !== undefined && (!colors.has(preset) || 'first' in args || 'second' in args))
-    throw new Error('请选择一种预设，或单独指定颜色。');
-  return validate({ ...controls.readAppearance(), ...colors.get(preset), ...overrides });
+  if (preset !== undefined) {
+    if ('first' in args || 'second' in args) throw new Error('请选择配色名称，或单独指定颜色。');
+    const pair = colors.get(preset) || custom?.find(item => item.name === preset);
+    if (!pair) throw new Error('找不到该配色，请先查看流光状态，确认可用的配色名称。');
+    overrides.first = pair.first;
+    overrides.second = pair.second;
+  }
+  return validate({ ...controls.readAppearance(), ...overrides });
 }
 
-function describe(settings) {
-  const palette = [...colors].find(([, pair]) =>
-    pair.first === settings.first && pair.second === settings.second);
-  return { ...settings, preset:palette?.[0] || '自定义' };
+// 自定义配色文件损坏时仍可读取外观、使用内置配色和直接调整色值。
+function readCustom() {
+  try { return controls.readPalettes(); }
+  catch { return null; }
+}
+
+function describe(settings, custom) {
+  const matches = pair => pair.first === settings.first && pair.second === settings.second;
+  const builtin = [...colors].find(([, pair]) => matches(pair));
+  const preset = builtin?.[0] || (custom === undefined ? readCustom() : custom)?.find(matches)?.name;
+  return { ...settings, preset:preset || '自定义' };
 }
 
 async function callTool(tool, args, installedCopy) {
@@ -68,25 +81,29 @@ async function callTool(tool, args, installedCopy) {
     throw new Error('流光操作参数无效。');
   }
   if (process.platform !== 'darwin') throw new Error('输入框流光仅支持 macOS 桌面版。');
+  if (!installedCopy && tool.name !== 'glow_status')
+    throw new Error('请从本机已安装的「输入框流光」插件管理流光。');
   if (tool.name === 'set_glow') {
-    const next = patchAppearance(args);
+    const custom = 'preset' in args && !colors.has(args.preset) ? controls.readPalettes() : undefined;
+    const next = patchAppearance(args, custom);
     const fields = args.reset ? Object.keys(defaults) : Object.keys(args).flatMap(key =>
       key === 'preset' ? ['first', 'second'] : [key]);
     const saved = controls.saveAppearance(next, fields);
-    return { saved:true, appearance:describe(saved) };
+    return { saved:true, appearance:describe(saved, custom) };
   }
   const state = await controls.manage(null);
   if (tool.name === 'glow_status') {
+    const custom = state.installed ? readCustom() : [];
     return {
       pluginVersion:version, helperVersion:state.managed ? helperVersion() : null,
       installed:state.installed, autoLoad:state.enabled, running:state.running,
-      appearance:state.installed ? describe(controls.readAppearance()) : null,
-      presets:[...colors.keys()]
+      appearance:state.installed ? describe(controls.readAppearance(), custom) : null,
+      presets:[...colors.keys()], customPresets:custom?.map(item => item.name) ?? [],
+      ...(!custom && { warning:'无法读取自定义配色，请在浮层中检查。' })
     };
   }
   if (tool.name !== 'enable_glow' || ('update' in args && typeof args.update !== 'boolean'))
     throw new Error('不支持的流光操作。');
-  if (!installedCopy) throw new Error('请从本机已安装的输入框流光插件恢复。');
   if (state.managed && state.running && helperVersion() === version && !args.update)
     return { running:true, message:'已启用，无需重复安装。' };
   if (args.update) await controls.syncForPlugin();

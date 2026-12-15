@@ -6,7 +6,7 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 fail() { print -ru2 -- "$1"; exit 1; }
 [[ $EUID == $UID && $UID != 0 ]] || fail '请使用当前 Mac 登录用户，无需 sudo。'
 action=${1:-}
-[[ $action == (enable|plugin-enable|plugin-sync|plugin-cleanup|disable|status|panel-status|uninstall) ]] || fail '请通过「流光管理」操作。'
+[[ $action == (plugin-enable|plugin-sync|plugin-cleanup|disable|status|panel-status) ]] || fail '请在 Codex 插件中心管理「输入框流光」。'
 # 首次加载新版工具时同步运行文件。只有用户主动恢复才撤销已有暂停。
 sync_only=0
 if [[ $action == plugin-sync ]]; then
@@ -14,26 +14,6 @@ if [[ $action == plugin-sync ]]; then
   action=plugin-enable
 fi
 src=${0:A:h}
-# 备用面板也走同一个安装入口，避免卸载后又生成脱离插件的副本。
-if [[ $action == enable && "$src" == */plugins/composer-glow/资源 ]]; then
-  installer="${src:h}/流光管理.command"
-  [[ -f "$installer" && -O "$installer" && ! -L "$installer" ]] || fail '请保留完整的流光安装包。'
-  exec /bin/zsh -f "$installer" enable
-fi
-if [[ $action == uninstall ]]; then
-  # 升级前打开的旧浮层也不能再通过运行目录触发卸载。
-  [[ "$src" != "$HOME/Library/Application Support/ComposerGlowCSS" ]] ||
-    fail '请在 Codex 插件中心卸载「输入框流光」。'
-  if [[ -t 0 ]]; then
-    print '卸载将移除输入框流光插件、辅助程序、登录项、外观设置和状态记录。'
-    print '保留当前 Codex 窗口和本地安装包。'
-    print -n '输入 y 并按回车确认卸载，直接回车取消 [y/N] '
-  fi
-  if ! IFS= read -r answer || [[ $answer != y ]]; then
-    print '已取消卸载。'
-    exit 0
-  fi
-fi
 exec 9<"$0"
 lockf -s -t 0 9 || fail '另一个常驻管理操作尚未结束，请稍后再试。'
 
@@ -52,9 +32,9 @@ plist="$agents/$label.plist"
 runtime=(watch.js launch.zsh glow.cjs resident.zsh
          appearance.js preferences.cjs controls.cjs release.cjs
          effects.cjs composer-glow.css flow.css
-         toolbar.js toolbar.css panel.js)
+         toolbar.js toolbar.css panel.js palettes.js palettes.css)
 legacy="$base/启动流光.command"
-managed_files=("${legacy:t}" ready.pid 状态.txt 外观.json .plugin-paused .plugin-owner "${runtime[@]}")
+managed_files=("${legacy:t}" ready.pid 状态.txt 外观.json 自定义配色.json .plugin-paused .plugin-owner "${runtime[@]}")
 ready="$base/ready.pid"
 stateFile="$base/状态.txt"
 owned_file() { [[ -f "$1" && ! -L "$1" && -O "$1" ]]; }
@@ -62,7 +42,7 @@ owns_installation() {
   owned_file "$base/.owner" && [[ "$(<"$base/.owner")" == "$label" ]]
 }
 lock_installation() {
-  # 安装包和进程内浮层使用不同的脚本副本，第二把锁让两条管理路径互斥。
+  # 插件和进程内浮层使用不同的脚本副本，第二把锁让两条管理路径互斥。
   exec 8<"$1"
   lockf -s -t 0 8 || fail '另一个流光管理操作尚未结束，请稍后再试。'
 }
@@ -78,7 +58,7 @@ if [[ -d "$base" ]]; then
     lock_installation "$base/.owner"
     owns_installation || fail '安装目录已变更，请重新打开流光管理。'
     installed=1
-  elif [[ $action == (enable|plugin-enable) && ${#existing} != 0 ]]; then
+  elif [[ $action == plugin-enable && ${#existing} != 0 ]]; then
     fail "同名目录不属于此安装器，已保留。$base"
   fi
   for file in "${managed_files[@]}"; do
@@ -115,19 +95,16 @@ plugin_state() {
     end') || fail '无法确认插件状态，已保留文件。'
 }
 
-if [[ $action == enable && "$src" != "$base" ]]; then action=plugin-enable; fi
-if [[ $action == plugin-enable ]]; then
+if [[ $action == (plugin-enable|disable) ]]; then
   [[ "$src" == "$plugin_cache"/<->.<->.<->/资源 && "$src" == "${src:A}" ]] ||
-    fail '仅从已安装的流光插件启用辅助程序。'
+    fail '请从已安装的流光插件管理辅助程序。'
   plugin_version=${src:h:t}
   plugin_state
-  [[ "$plugin_info" == "$plugin_version" ]] || fail '插件已停用、移除或更新，跳过本次启动。'
+  [[ "$plugin_info" == "$plugin_version" ]] || fail '插件已停用、移除或更新，已取消操作。'
 fi
 if [[ "$src" == "$base" ]]; then
-  (( installed )) || fail '当前安装已移除，请从原安装包打开「流光管理」。'
-fi
-# 卸载期间，插件缓存和辅助程序目录都可能被移除。
-if [[ "$src" == "$base" || $action == uninstall ]]; then
+  (( installed )) || fail '当前安装已移除，请在 Codex 插件中心检查「输入框流光」。'
+  # 插件卸载清理时会移除辅助程序目录。
   cd -- "$HOME"
 fi
 
@@ -233,16 +210,8 @@ elif [[ $action == plugin-cleanup ]]; then
   [[ ! -L "$plugin_cache" && ( ! -e "$plugin_cache" || ( -d "$plugin_cache" && -r "$plugin_cache" && -x "$plugin_cache" ) ) ]] || exit 1
   versions=("$plugin_cache"/*/plugin.json(N))
   (( ! ${#versions} )) || exit 1
-elif [[ $action == uninstall && ( $bound == 1 || "$src" != "$base" ) ]]; then
-  # 本地命令也必须先卸载插件。只移除本插件，不移除市场或其他插件。
-  plugin_state
-  if [[ "$plugin_info" != absent ]]; then
-    "$cli" plugin remove "$plugin_id" --json >/dev/null || fail '插件未能移除，请在插件中心卸载。'
-    plugin_state
-    [[ "$plugin_info" == absent ]] || fail '插件仍在安装列表中，已保留辅助程序。'
-  fi
 fi
-if [[ $action == (disable|uninstall|plugin-cleanup) ]]; then
+if [[ $action == (disable|plugin-cleanup) ]]; then
   if (( ! installed && ! loaded )) && [[ ! -f "$plist" ]]; then
     print '未安装流光常驻，无需清理。'
     exit 0
@@ -273,7 +242,7 @@ if [[ $action == (disable|uninstall|plugin-cleanup) ]]; then
         rmdir "$base" || print -u2 "未能移除目录，已保留。$base"
       fi
     fi
-    print '已卸载流光。本地安装包已保留。'
+    print '已清理流光辅助程序和设置。'
   fi
   print '已保留 Codex 窗口。如仍有旧版描边，可按 ⌘Q 退出再打开。'
   exit 0
@@ -282,13 +251,8 @@ fi
 for file in "${runtime[@]}"; do
   owned_file "$src/$file" && [[ -s "$src/$file" ]] || fail "缺少可用的 $file，请保留完整目录。"
 done
-if [[ $action == plugin-enable ]]; then
-  # 在停止原监听器之前检查新包。预检不会打开或重启客户端。
-  /bin/zsh -f "$src/launch.zsh" --prepare "$client" || fail '新版运行文件未通过预检，已保留原有配置。'
-fi
-if [[ "$src" == "$base" && ! -x "$base/launch.zsh" ]]; then
-  fail '启动文件不可执行，请从原安装包打开「流光管理」更新常驻。'
-fi
+# 仅已安装插件的启用与同步流程能到达这里。预检不会打开或重启客户端。
+/bin/zsh -f "$src/launch.zsh" --prepare "$client" || fail '新版运行文件未通过预检，已保留原有配置。'
 mkdir -p "$support" "$agents"
 stage=$(mktemp -d "$support/.ComposerGlowCSS.XXXXXXXX")
 mkdir "$stage/new" "$stage/old"
@@ -325,7 +289,6 @@ trap 'exit 1' INT HUP TERM
 # 旧入口在新版监听就绪前仍可用于回滚，仅在确认成功后清理同一安装器的文件。
 retire_legacy_launcher() {
   (( installed )) || return 0
-  [[ "$src" != "$base" ]] || return 0
   [[ -e "$legacy" || -L "$legacy" ]] || return 0
   [[ -d "$base" && ! -L "$base" && -O "$base" && ${base:A} == "$base" ]] &&
     owns_installation && owned_file "$legacy" || fail '旧启动入口归属已变更，已停止清理。'
@@ -351,25 +314,19 @@ PLIST
 plutil -insert ProgramArguments.3 -string "$base/watch.js" "$new"
 plutil -insert ProgramArguments.4 -string "$base" "$new"
 validate_plist "$new" || fail '启动配置校验失败。'
-targets=("$plist")
-if [[ -n "$plugin_version" ]]; then
-  print -r -- "$plugin_id $plugin_version" > "$stage/new/.plugin-owner"
-  targets+=("$binding")
-fi
+print -r -- "$plugin_id $plugin_version" > "$stage/new/.plugin-owner"
+targets=("$plist" "$binding")
 if (( ! installed )); then
   print -r -- "$label" > "$stage/new/.owner"
   lock_installation "$stage/new/.owner"
   targets+=("$base/.owner")
 fi
-# 从运行目录恢复常驻仅需登录项和监听状态。只有原安装包能替换运行文件。
-if [[ "$src" != "$base" ]]; then
-  for file in "${runtime[@]}"; do
-    cp "$src/$file" "$stage/new/$file"
-    chmod 600 "$stage/new/$file"
-    targets+=("$base/$file")
-  done
-  chmod 700 "$stage/new/launch.zsh"
-fi
+for file in "${runtime[@]}"; do
+  cp "$src/$file" "$stage/new/$file"
+  chmod 600 "$stage/new/$file"
+  targets+=("$base/$file")
+done
+chmod 700 "$stage/new/launch.zsh"
 updates=()
 for target in "${targets[@]}"; do
   if [[ ! -f "$target" || ( "$target" == "$base/launch.zsh" && ! -x "$target" ) ]] ||

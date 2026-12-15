@@ -7,7 +7,9 @@
   <title>流光管理</title>
   <link rel="stylesheet" href="composer-glow.css">
   <link rel="stylesheet" href="flow.css">
+  <link rel="stylesheet" href="palettes.css">
   <script src="appearance.js"></script>
+  <script src="palettes.js"></script>
   <style>
     :root { color-scheme: light dark }
     body {
@@ -182,7 +184,7 @@
     #cg-preview .menu button { width: 100%; border-radius: 7px; justify-content: flex-start; padding: 0 9px }
     #cg-preview .menu button[aria-pressed="true"] { font-weight: 600 }
     #cg-preview:is([data-paused], [data-away]) [data-composer-surface-variant]::after { animation-play-state: paused }
-    #cg-preview :is(.heading,.footer,.row-title,.palette,.picker,.choice) {
+    #cg-preview :is(.heading,.footer,.row-title,.choice) {
       display: flex; align-items: center; gap: 10px;
     }
     #cg-preview :is(.heading,.footer,.row-title) { justify-content: space-between }
@@ -226,14 +228,9 @@
     #cg-preview .row-title :is(output,small) {
       color: var(--dim); font-size: 13px; font-weight: 430; font-variant-numeric: tabular-nums;
     }
-    #cg-preview .swatches { display: flex; gap: 12px; align-items: center; min-height: 38px }
-    #cg-preview .swatches button {
-      display: block; width: 31px; height: 31px; min-width: 31px; min-height: 31px; padding: 0;
-      border-radius: 50%; background: linear-gradient(125deg, var(--from) 13%, var(--to) 87%);
-      box-shadow: inset 0 0 0 1px #0001;
-    }
-    #cg-preview .swatches button[aria-pressed="true"] { outline: 2px solid var(--ink); outline-offset: 2px }
-    #cg-preview .swatches button:hover { filter: saturate(1.3) }
+    #cg-preview .palette-block { grid-row: span 2; min-width: 0 }
+    #cg-preview #palette-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+    #cg-preview .active-name { visibility: hidden }
     #cg-preview :is(button,input):focus-visible { outline: 2px solid var(--slider); outline-offset: 3px }
     #cg-preview .choice { gap: 3px; background: var(--tint); border-radius: 11px; padding: 3px }
     #cg-preview .choice button { flex: 1; padding: 0 4px; font-size: 13px; gap: 5px }
@@ -242,17 +239,6 @@
       box-shadow: 0 1px 3px var(--depth);
     }
     #cg-preview .choice svg { width: 16px; height: 16px }
-    #cg-preview .picker {
-      min-width: 0; flex: 1; padding: 5px 9px; gap: 9px; height: 38px; cursor: pointer;
-      background: var(--well); border: 1px solid var(--hairline); border-radius: 10px;
-    }
-    #cg-preview .picker:hover { border-color: var(--dim) }
-    #cg-preview .picker output { font: 13px ui-monospace,monospace; text-transform: uppercase }
-    #cg-preview input[type="color"] {
-      width: 25px; height: 25px; border: none; padding: 0; background: none; cursor: pointer;
-    }
-    #cg-preview input[type="color"]::-webkit-color-swatch-wrapper { padding: 0 }
-    #cg-preview input[type="color"]::-webkit-color-swatch { border: 1px solid #0002; border-radius: 6px }
     #cg-preview input[type="range"] {
       display: block; width: 100%; margin: 0; min-height: 24px; accent-color: var(--slider); cursor: pointer;
     }
@@ -272,8 +258,7 @@
       #cg-preview .actions button { padding-inline: 5px }
       #cg-preview .state { width: 100% }
       #cg-preview .footer { align-items: flex-start; flex-wrap: wrap }
-      #cg-preview .picker { gap: 6px; padding: 5px 7px }
-      #cg-preview .swatches { justify-content: space-between; gap: 4px }
+      #cg-preview .palette-block { grid-row: auto }
     }
     #cg-preview .layout.open aside { visibility: visible }
     #cg-preview aside[inert] { visibility: hidden }
@@ -394,20 +379,13 @@
     <small class="caption">实时预览 · 试打的文字只留在本页</small>
   </section>
   <fieldset class="preferences" aria-label="外观选项">
-    <div>
-      <div class="row-title" id="palette-label">配色 <small id="palette-name"></small></div>
-      <div class="swatches" role="group" aria-labelledby="palette-label"></div>
+    <div class="palette-block">
+      <div class="row-title">配色 <small id="palette-name"></small></div>
+      <div class="cg-palettes"></div>
     </div>
     <div>
       <div class="row-title" id="mode-label">边框效果</div>
       <div class="choice" id="mode" role="group" aria-labelledby="mode-label"></div>
-    </div>
-    <div>
-      <div class="row-title">自选颜色</div>
-      <div class="palette">
-        <label class="picker"><input type="color" id="first" aria-label="第一束光颜色"><output for="first"></output></label>
-        <label class="picker"><input type="color" id="second" aria-label="第二束光颜色"><output for="second"></output></label>
-      </div>
     </div>
     <div>
       <div class="row-title" id="direction-label">流动方向</div>
@@ -550,7 +528,7 @@
   theme();
   update();
 
-  const { defaults, palettes, ranges, modes, validate, variables } = GlowAppearance;
+  const { defaults, ranges, modes, validate, variables } = GlowAppearance;
   for (const [key, range] of Object.entries(ranges)) {
     Object.assign(get("#" + key), range, { value: defaults[key] });
   }
@@ -567,30 +545,40 @@
   const serviceNote = get("#service-message");
   const toggle = get(".toggle");
   const updateService = get('[data-action="enable"]');
-  let applied = {};
+  let applied = {}, previewPair = null;
+  const picker = mountPalettes(get(".cg-palettes"), GlowAppearance, {
+    edit, flush:flushSave,
+    preview(pair) { previewPair = pair; renderPreferences(); },
+    async change(action, previewList) {
+      if (!local) {
+        message("当前仅供预览，关闭页面后不会保留配色。");
+        return action.type === "add" ? [...previewList, action.palette] :
+          previewList.filter(item => item.name !== action.palette.name);
+      }
+      if (!service?.installed) throw new Error("请先启用流光，再保存自定义配色。");
+      if (saving || busy) throw new Error("正在保存外观，请稍后再试。");
+      busy = true;
+      renderPreferences();
+      try { return await request("palettes", action); }
+      finally { busy = false; renderPreferences(); }
+    }
+  });
   const differs = value => Object.keys(defaults).some(key => draft[key] !== value[key]);
   function message(text, error = false) {
     hint.textContent = text;
     hint.toggleAttribute("data-error", error);
   }
   function renderPreferences() {
-    const vars = variables(draft);
+    const vars = variables(previewPair ? { ...draft, ...previewPair } : draft);
     for (const key of Object.keys(applied)) if (!(key in vars)) root.style.removeProperty(key);
     for (const [key, value] of Object.entries(vars)) root.style.setProperty(key, value);
     applied = vars;
-    let match = "自定义";
-    get(".swatches").querySelectorAll("button").forEach((button, index) => {
-      const [name, a, b] = palettes[index];
-      const selected = draft.first === a && draft.second === b;
-      button.setAttribute("aria-pressed", String(selected));
-      if (selected) match = name;
-    });
-    get("#palette-name").textContent = match;
-    for (const key of ["first", "second", "width", "seconds"]) {
+    const match = picker.update(draft, busy || !!readError);
+    get("#palette-name").textContent = previewPair ? "预览中" : match;
+    for (const key of ["width", "seconds"]) {
       const input = get("#" + key);
       if (input.value !== String(draft[key])) input.value = draft[key];
-      const label = key === "width" ? draft.width + " px" :
-        key === "seconds" ? draft.seconds.toFixed(1) + " 秒" : draft[key];
+      const label = key === "width" ? draft.width + " px" : draft.seconds.toFixed(1) + " 秒";
       get('output[for="' + key + '"]').textContent = label;
       if (input.type === "range") input.setAttribute("aria-valuetext", label);
     }
@@ -653,20 +641,9 @@
   controls.addEventListener("change", flushSave);
   window.addEventListener("pagehide", flushSave);
   document.addEventListener("visibilitychange", () => { if (document.hidden) flushSave(); });
-  for (const [name, first, second] of palettes) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.title = name;
-    button.setAttribute("aria-label", name);
-    button.style.setProperty("--from", first);
-    button.style.setProperty("--to", second);
-    button.onclick = () => edit({ first, second });
-    get(".swatches").append(button);
-  }
   controls.addEventListener("input", event => {
     const input = event.target;
-    if (input instanceof HTMLInputElement)
-      edit({ [input.id]: input.type === "range" ? input.valueAsNumber : input.value }, true);
+    if (input.type === "range") edit({ [input.id]: input.valueAsNumber }, true);
   });
   for (const [label, mode] of modes) {
     const button = document.createElement("button");
@@ -679,7 +656,7 @@
   get("#direction").querySelectorAll("button").forEach(button => {
     button.onclick = () => edit({ reverse: button.dataset.value === "reverse" });
   });
-  get("#restore").onclick = () => edit(defaults);
+  get("#restore").onclick = () => { picker.cancel(); edit(defaults); };
 
   function preferenceHint() {
     if (!service) return message("请先刷新状态，当前仅可预览。");
@@ -698,13 +675,13 @@
         method: body ? "POST" : "GET",
         headers: body ? { "Content-Type": "application/json" } : {},
         body: body ? JSON.stringify(body) : undefined,
-        keepalive: route === "settings" && !!body,
+        keepalive: route !== "management" && !!body,
         cache: "no-store", credentials: "omit", mode: "same-origin",
         signal: AbortSignal.timeout(body?.action ? 55000 : 12000)
       });
       result = await response.json();
     } catch {
-      throw new Error("连接已断开，请从插件的 composer-glow 目录运行「./流光管理.command panel」。");
+      throw new Error("连接已断开，请从已安装的插件目录重新运行 /bin/zsh -f ./bootstrap.zsh panel。");
     }
     if (!response.ok) {
       throw Object.assign(new Error(result.error || "操作未完成，请刷新状态。"), { status: response.status });
@@ -738,6 +715,8 @@
     readError = null;
     if (!service?.installed || saveError) return preferenceHint();
     message("正在读取本机设置…");
+    try { picker.setList(await request("palettes")); }
+    catch (error) { picker.showError(error.message); }
     try {
       draft = validate(await request("settings"));
       preferenceHint();
@@ -780,7 +759,7 @@
   }
   else {
     renderPreferences();
-    message("当前为离线预览。从插件的 composer-glow 目录运行「./流光管理.command panel」可管理流光并自动保存设置。");
+    message("当前仅供预览。请在 Codex 中点击「分享」左侧的圆环调整并保存设置。");
   }
 })();
 </script>

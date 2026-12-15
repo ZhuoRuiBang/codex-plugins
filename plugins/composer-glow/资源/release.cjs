@@ -9,6 +9,14 @@ const { join } = require('node:path');
 const runtime = join(homedir(), 'Library/Application Support/ComposerGlowCSS');
 const binding = join(runtime, '.plugin-owner');
 
+// 只允许默认配置目录中对应版本的插件管理本机设置和辅助程序。
+function isInstalledPlugin(version) {
+  const codexHome = join(homedir(), '.codex');
+  return process.platform === 'darwin' &&
+    (!process.env.CODEX_HOME || process.env.CODEX_HOME === codexHome) &&
+    __dirname === join(codexHome, 'plugins/cache/glow-local/composer-glow', version, '资源');
+}
+
 function helperVersion() {
   try {
     const file = fs.lstatSync(binding);
@@ -45,4 +53,4 @@ function sessionRelease() {
   };
 }
 
-module.exports = { helperVersion, sessionRelease };
+module.exports = { isInstalledPlugin, helperVersion, sessionRelease };

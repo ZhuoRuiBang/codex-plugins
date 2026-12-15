@@ -5,13 +5,14 @@ const { homedir } = require('node:os');
 const { join } = require('node:path');
 const { randomBytes } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
-const { defaults, validate, readPreferences, UnsupportedPreferences } = require('./appearance.js');
+const { defaults, validate, validatePalettes, readPreferences, UnsupportedPreferences } = require('./appearance.js');
 
 const uid = process.getuid();
 if (!uid || process.geteuid() !== uid) throw new Error('请使用当前 Mac 的登录用户运行。');
 const base = join(homedir(), 'Library', 'Application Support', 'ComposerGlowCSS');
 const marker = join(base, '.owner');
 const prefs = join(base, '外观.json');
+const paletteFile = join(base, '自定义配色.json');
 const busyError = '流光管理操作尚未结束，请稍后再试。';
 
 class ControlError extends Error {
@@ -29,14 +30,14 @@ function safeFile(file) {
   return stat;
 }
 
-function inspectInstallation(required) {
+function inspectInstallation(required, path = prefs) {
   const stat = fs.lstatSync(base, { throwIfNoEntry: false });
   if (!stat && !required) return;
   if (!stat || !stat.isDirectory() || stat.uid !== uid || (stat.mode & 0o022) || fs.realpathSync(base) !== base) {
     throw new ControlError('流光尚未安装或安装目录异常。');
   }
   const owner = safeFile(marker);
-  const file = safeFile(prefs);
+  const file = safeFile(path);
   // 卸载可能会留下含有用户其他文件的目录。只读操作回到默认外观。
   if (!owner && !file && !required) return;
   if (!owner || owner.size > 128 ||
@@ -46,25 +47,35 @@ function inspectInstallation(required) {
   return file;
 }
 
-function readAppearance() {
+function readSettingsFile(path, label, limit, fallback, parse) {
   try {
-    const file = inspectInstallation(false);
-    if (!file) return defaults;
-    if (file.size > 4096) throw new ControlError('外观设置文件过大，原设置已保留。');
-    const contents = fs.readFileSync(prefs, 'utf8');
+    const file = inspectInstallation(false, path);
+    if (!file) return fallback;
+    if (file.size > limit) throw new ControlError(label + '文件过大，已保留原文件。');
+    const contents = fs.readFileSync(path, { flag: fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW });
     try {
-      return readPreferences(JSON.parse(contents));
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(contents);
+      return parse(JSON.parse(text));
     } catch (error) {
       if (error instanceof UnsupportedPreferences) throw new ControlError(error.message);
-      throw new ControlError('外观设置已损坏。', 422);
+      throw new ControlError(label + '文件损坏或格式不受支持，已保留原文件。', 422);
     }
   } catch (error) {
     if (error instanceof ControlError) throw error;
-    throw new ControlError('无法读取外观，请检查安装目录和外观设置文件。');
+    throw new ControlError('无法读取' + label + '，请检查安装目录和文件权限。');
   }
 }
 
-// 与 resident.zsh 使用一致的锁顺序。安装包和已安装的副本共用 .owner 锁。
+// 独立于外观.json，旧窗口、恢复默认和切换配色都不会覆盖已保存的双色组合。
+function readPalettes() {
+  return readSettingsFile(paletteFile, '自定义配色', 16384, [], validatePalettes);
+}
+
+function readAppearance() {
+  return readSettingsFile(prefs, '外观设置', 4096, defaults, readPreferences);
+}
+
+// 与 resident.zsh 使用一致的锁顺序。插件和辅助程序共用 .owner 锁。
 function withLock(path, operation) {
   const stat = safeFile(path);
   if (!stat) throw new ControlError('流光安装文件缺失，无法保存。');
@@ -86,41 +97,22 @@ function withLock(path, operation) {
   }
 }
 
-function saveAppearance(raw, fields = Object.keys(defaults)) {
-  let value;
-  try { value = validate(raw); }
-  catch { throw new ControlError('请检查颜色和动画参数后重试。', 400); }
-  if (!Array.isArray(fields) || !fields.length || fields.length > Object.keys(value).length ||
-      fields.some(key => typeof key !== 'string' || !Object.hasOwn(value, key))) {
-    throw new ControlError('流光设置项无效。', 400);
-  }
+function updatePreferences(path, update) {
   try {
-    inspectInstallation(true);
+    inspectInstallation(true, path);
     return withLock(join(__dirname, 'resident.zsh'), () => withLock(marker, () => {
-      const previous = inspectInstallation(true);
-      // 即使是全量提交，也要先在锁内确认磁盘格式，避免旧窗口覆盖新版偏好。
-      let latest;
-      try {
-        latest = { ...readAppearance() };
-      } catch (error) {
-        const reset = new Set(fields).size === Object.keys(defaults).length &&
-          Object.keys(defaults).every(key => value[key] === defaults[key]);
-        if (error.statusCode !== 422 || !reset) throw error;
-        latest = { ...defaults };
-      }
-      // 浮层打开期间，其他窗口或对话可能改过配色。只合并用户动过的项。
-      for (const key of fields) latest[key] = value[key];
-      value = validate(latest);
+      const previous = inspectInstallation(true, path);
+      const value = update();
       const temp = join(base, '.appearance-' + randomBytes(12).toString('hex'));
       const fd = fs.openSync(temp, 'wx', 0o600);
       try {
         fs.writeFileSync(fd, JSON.stringify(value) + '\n');
-        const current = inspectInstallation(true);
+        const current = inspectInstallation(true, path);
         if (previous?.ino !== current?.ino || previous?.dev !== current?.dev ||
             previous?.mtimeMs !== current?.mtimeMs) {
           throw new ControlError('配色已在其他位置更改，请刷新后重试。');
         }
-        fs.renameSync(temp, prefs);
+        fs.renameSync(temp, path);
       } finally {
         fs.closeSync(fd);
         fs.rmSync(temp, { force: true });
@@ -133,6 +125,56 @@ function saveAppearance(raw, fields = Object.keys(defaults)) {
   }
 }
 
+function saveAppearance(raw, fields = Object.keys(defaults)) {
+  let value;
+  try { value = validate(raw); }
+  catch { throw new ControlError('请检查颜色和动画参数后重试。', 400); }
+  if (!Array.isArray(fields) || !fields.length || fields.length > Object.keys(value).length ||
+      fields.some(key => typeof key !== 'string' || !Object.hasOwn(value, key))) {
+    throw new ControlError('流光设置项无效。', 400);
+  }
+  return updatePreferences(prefs, () => {
+    // 即使是全量提交，也要先在锁内确认磁盘格式，避免旧窗口覆盖新版偏好。
+    let latest;
+    try {
+      latest = { ...readAppearance() };
+    } catch (error) {
+      const reset = new Set(fields).size === Object.keys(defaults).length &&
+        Object.keys(defaults).every(key => value[key] === defaults[key]);
+      if (error.statusCode !== 422 || !reset) throw error;
+      latest = { ...defaults };
+    }
+    // 浮层打开期间，其他窗口或对话可能改过配色。只合并用户动过的项。
+    for (const key of fields) latest[key] = value[key];
+    return validate(latest);
+  });
+}
+
+function changePalette(action) {
+  if (!action || typeof action !== 'object' || Array.isArray(action) ||
+      Object.keys(action).length !== 2 || !Object.hasOwn(action, 'type') ||
+      !Object.hasOwn(action, 'palette') || !['add', 'remove'].includes(action.type)) {
+    throw new ControlError('自定义配色操作无效。', 400);
+  }
+  return updatePreferences(paletteFile, () => {
+    const latest = readPalettes();
+    let target;
+    try {
+      if (action.type === 'add') return validatePalettes([...latest, action.palette]);
+      [target] = validatePalettes([action.palette]);
+    } catch (error) {
+      throw new ControlError(error.message, 400);
+    }
+    // 不能按旧窗口里的序号或名称删除，其他窗口可能已用同名保存了不同的颜色。
+    const index = latest.findIndex(({ name, first, second }) =>
+      name === target.name && first === target.first && second === target.second);
+    if (index < 0) throw new ControlError('该配色已更改或删除，请刷新后重试。');
+    latest.splice(index, 1);
+    return latest;
+  });
+}
+
 module.exports = {
-  readAppearance, saveAppearance, ControlError, busyError, base, inspectInstallation, safeFile
+  readAppearance, saveAppearance, readPalettes, changePalette,
+  ControlError, busyError, base, inspectInstallation, safeFile
 };

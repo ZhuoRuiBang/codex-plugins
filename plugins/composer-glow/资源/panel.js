@@ -1,7 +1,7 @@
 'use strict';
 
 // 与工具栏一起在独立环境中执行。这里只创建控件，所有编辑都交给同一个保存队列。
-module.exports = function mountPanel(shadow, appearance, { edit, flush, onRefresh }) {
+module.exports = function mountPanel(shadow, appearance, { edit, flush, onRefresh, preview, change }) {
   function element(parent, name, className, text) {
     const item = document.createElement(name);
     if (className) item.className = className;
@@ -44,7 +44,7 @@ module.exports = function mountPanel(shadow, appearance, { edit, flush, onRefres
   div(bar, 'title', '输入框流光');
   const note = div(bar, 'note');
   note.setAttribute('role', 'status');
-  const reset = button(bar, '', '恢复默认', () => edit(appearance.defaults));
+  const reset = button(bar, '', '恢复默认', () => { picker.cancel(); edit(appearance.defaults); });
   const refresh = button(bar, 'icon', '', onRefresh);
   refresh.title = '刷新状态';
   label(refresh, refresh.title);
@@ -74,33 +74,8 @@ module.exports = function mountPanel(shadow, appearance, { edit, flush, onRefres
     return group;
   }
   choices(panel, '边框效果', appearance.modes, 'mode');
-  const picks = div(panel, 'picks');
-  for (const [name, first, second] of appearance.palettes) {
-    const swatch = button(picks, 'dot', '', () => edit({ first, second }));
-    swatch.title = name;
-    label(swatch, name);
-    swatch.style.setProperty('--a', first);
-    swatch.style.setProperty('--b', second);
-    inputs.push((draft, busy) => {
-      pressed(swatch, draft.first === first && draft.second === second);
-      swatch.disabled = busy;
-    });
-  }
-  const colors = div(panel, 'row');
-  for (const [key, name] of [['first','第一束光'],['second','第二束光']]) {
-    const box = element(colors, 'label', 'color');
-    const color = element(box, 'input');
-    color.type = 'color';
-    label(color, name);
-    const code = element(box, 'span');
-    color.oninput = () => edit({ [key]: color.value }, true);
-    color.onchange = flush;
-    inputs.push((draft, busy) => {
-      if (color.value !== draft[key]) color.value = draft[key];
-      color.disabled = busy;
-      code.textContent = draft[key].toUpperCase();
-    });
-  }
+  const picker = mountPalettes(div(panel, 'cg-palettes'), appearance, { edit, flush, preview, change });
+  inputs.push(picker.update);
   for (const [key, name, unit] of [
     ['width','边框粗细',' px'], ['seconds','每圈用时',' 秒']
   ]) {
@@ -138,5 +113,5 @@ module.exports = function mountPanel(shadow, appearance, { edit, flush, onRefres
   function renderInputs(draft, busy) {
     for (const update of inputs) update(draft, busy);
   }
-  return { trigger, panel, note, alert, reset, refresh, renderInputs, updateRelease };
+  return { trigger, panel, note, alert, reset, refresh, picker, renderInputs, updateRelease };
 };

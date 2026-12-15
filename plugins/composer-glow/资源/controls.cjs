@@ -4,7 +4,8 @@ const { join } = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const {
-  readAppearance, saveAppearance: persist, ControlError, busyError, base, inspectInstallation, safeFile
+  readAppearance, saveAppearance: persist, readPalettes, changePalette: persistPalette,
+  ControlError, busyError, base, inspectInstallation, safeFile
 } = require('./preferences.cjs');
 
 const execute = promisify(execFile);
@@ -15,10 +16,15 @@ function saveAppearance(raw, fields) {
   return persist(raw, fields);
 }
 
+function changePalette(action) {
+  if (managing) throw new ControlError(busyError);
+  return persistPalette(action);
+}
+
 // 请求只能选定已知动作，不能向脚本提供文件名、额外参数或标准输入。
 const statusCommand = ['resident.zsh', 'panel-status'];
 const actions = new Map([
-  ['enable', ['resident.zsh', 'enable']],
+  ['enable', ['resident.zsh', 'plugin-enable']],
   ['disable', ['resident.zsh', 'disable']],
   ['start', ['launch.zsh', '--once']]
 ]);
@@ -43,7 +49,7 @@ function readStatus(output) {
       return { installed, enabled, running, managed:managed === true, details: lines.join('\n').trim() };
     }
   } catch { /* 状态格式错误时不推测常驻状态。 */ }
-  throw new ControlError('无法识别流光状态，请检查安装包是否完整。', 500);
+  throw new ControlError('无法识别流光状态，请检查插件文件是否完整。', 500);
 }
 
 async function runCommand(command) {
@@ -54,7 +60,7 @@ async function runCommand(command) {
   try {
     // 已安装的会话可能在卸载后继续存活，不执行同路径中新出现的无标记脚本。
     if (__dirname === base) inspectInstallation(true);
-    if (!safeFile(script)) throw new ControlError('流光管理脚本缺失，请检查安装包。');
+    if (!safeFile(script)) throw new ControlError('流光管理脚本缺失，请检查插件文件。');
     const pending = execute('/bin/zsh', ['-f', script, option], {
       cwd: __dirname, shell: false, encoding: 'utf8',
       maxBuffer: 32768, timeout: command === statusCommand ? 10000 : 50000
@@ -68,13 +74,13 @@ async function runCommand(command) {
       throw new ControlError('操作超时或输出过长，请刷新状态确认结果。', 504);
     }
     const reason = error.stderr?.trim() || error.stdout?.trim();
-    throw new ControlError(reason || '无法运行管理脚本，请检查流光安装包和文件权限。');
+    throw new ControlError(reason || '无法运行管理脚本，请检查插件文件和权限。');
   } finally {
     managing = false;
   }
 }
 
 const manage = body => runCommand(selectedCommand(body));
-const enableForPlugin = () => runCommand(['resident.zsh', 'plugin-enable']);
+const enableForPlugin = () => manage({ action: 'enable' });
 const syncForPlugin = () => runCommand(['resident.zsh', 'plugin-sync']);
-module.exports = { readAppearance, saveAppearance, manage, enableForPlugin, syncForPlugin };
+module.exports = { readAppearance, saveAppearance, readPalettes, changePalette, manage, enableForPlugin, syncForPlugin };

@@ -3,17 +3,17 @@ set -eu
 cd -- "${0:A:h}"
 fail() { print -u2 -r -- "$1"; exit 1; }
 [[ $EUID == $UID && $UID != 0 ]] || fail '请使用当前 Mac 的登录用户运行。'
-mode=${1:-manual}
+mode=${1:-}
 target=${2:-}
 case "$mode" in
-  manual|--once) (( $# <= 1 )) || fail '启动参数不正确。' ;;
+  --once) (( $# == 1 )) || fail '启动参数不正确。' ;;
   --prepare|--reopen)
     [[ $# == 2 && ( "$target" == ChatGPT || "$target" == Codex ) ]] || fail '客户端名称不正确。'
     ;;
   *) fail '启动参数不正确。' ;;
 esac
-scripts=(./glow.cjs ./appearance.js ./controls.cjs ./preferences.cjs ./release.cjs ./effects.cjs ./toolbar.js ./panel.js)
-for file in "${scripts[@]}" ./resident.zsh ./composer-glow.css ./flow.css ./toolbar.css; do
+scripts=(./glow.cjs ./appearance.js ./controls.cjs ./preferences.cjs ./release.cjs ./effects.cjs ./toolbar.js ./panel.js ./palettes.js)
+for file in "${scripts[@]}" ./resident.zsh ./composer-glow.css ./flow.css ./toolbar.css ./palettes.css; do
   [[ -f "$file" && -O "$file" && -r "$file" && -s "$file" && ! -L "$file" ]] ||
     fail "流光文件不可用，请保留完整目录。$file"
 done
@@ -24,9 +24,7 @@ if /usr/bin/lockf -s -t 0 8; then
   :
 elif (( $? == 75 )); then
   [[ "$mode" != --once ]] || fail '已有流光启动器在等待或运行，未重复启动。'
-  [[ "$mode" == manual ]] || exit 75
-  print '已有流光启动器在等待或运行。'
-  exit 0
+  exit 75
 else
   fail '无法取得会话锁，请检查当前系统是否支持 lockf。'
 fi
@@ -75,18 +73,7 @@ if [[ "$mode" == --prepare ]]; then
   exit 0
 fi
 if process_running "${clients[@]}"; then
-  [[ "$mode" != --once ]] || fail '请先按 ⌘Q 完全退出 Codex，再从「流光管理」启动。'
-  [[ "$mode" == manual ]] || fail '已有客户端运行，取消重复打开。'
-  print '请先保存工作，在 3 分钟内切回客户端按 ⌘Q 完全退出。随后会自动重开。'
-  print '等待时按 Control+C 可取消。'
-  trap 'print "已取消。"; exit 0' INT
-  deadline=$(( SECONDS + 180 ))
-  while process_running "${clients[@]}"; do
-    if (( SECONDS >= deadline )); then print '等待超时，已取消。'; exit 0; fi
-    /bin/sleep 1
-  done
-fi
-if [[ "$mode" == manual ]]; then
-  print '正在通过本次启动专用的匿名管道加载样式，请保留终端至出现结果。'
+  [[ "$mode" != --once ]] || fail '请先按 ⌘Q 完全退出 Codex，再从备用面板启动。'
+  fail '已有客户端运行，取消重复打开。'
 fi
 exec "$runtime" ./glow.cjs "$target"

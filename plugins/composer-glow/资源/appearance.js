@@ -23,6 +23,27 @@ const GlowAppearance = (() => {
     ['月光', '#abc4e6', '#8690b3']
   ];
   const hex = color => typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color);
+  const paletteLimit = 48;
+  // 自定义色库单独存放，不改变旧窗口读写的六项外观设置。
+  function validatePalettes(list) {
+    if (!Array.isArray(list)) throw new Error('无法识别自定义配色。');
+    if (list.length > paletteLimit) throw new Error('已保存 48 组配色，请先移除一组。');
+    const names = new Set(['青紫', '自定义', ...palettes.map(([name]) => name)]);
+    const pairs = new Set(palettes.map(([, a, b]) => a + b));
+    return list.map(item => {
+      if (!item || typeof item.name !== 'string' || Object.keys(item).length !== 3 ||
+          !hex(item.first) || !hex(item.second)) throw new Error('请检查配色名称和两束光的颜色。');
+      const name = item.name.trim();
+      if (!name || name.length > 24 || /[\p{Cc}\p{Cs}\u2028-\u202e\u2066-\u2069]/u.test(name))
+        throw new Error('请输入 1 至 24 个字符的配色名称。');
+      const first = item.first.toLowerCase(), second = item.second.toLowerCase();
+      if (names.has(name)) throw new Error('名称已使用，请换一个名称。');
+      if (pairs.has(first + second)) throw new Error('已有这组配色，请调整其中一束光。');
+      names.add(name);
+      pairs.add(first + second);
+      return { name, first, second };
+    });
+  }
   function inRange(value, { min, max, step }) {
     // 乘以步长的倒数，避免 5.6 / 0.1 等浮点误差导致拒绝合法的滑块值。
     return Number.isFinite(value) && value >= min && value <= max &&
@@ -79,7 +100,7 @@ const GlowAppearance = (() => {
     return lines.length ? css + '\n:root { ' + lines.join(' ') + ' }\n' : css;
   }
   return {
-    defaults, palettes, ranges, modes, variableNames, validate, variables, stylesheet,
+    defaults, palettes, paletteLimit, validatePalettes, ranges, modes, variableNames, validate, variables, stylesheet,
     readPreferences, UnsupportedPreferences
   };
 })();

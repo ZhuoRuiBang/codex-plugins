@@ -3,17 +3,12 @@
 // 仅由本机已安装并启用的插件接管辅助程序。源码预览和其他配置目录不写入登录项。
 const fs = require('node:fs');
 const { join } = require('node:path');
-const { homedir } = require('node:os');
 const readline = require('node:readline');
 const { name, version } = require('./plugin.json');
 const { tools, callTool } = require('./mcp/tools.cjs');
-const { helperVersion } = require('./资源/release.cjs');
+const { isInstalledPlugin, helperVersion } = require('./资源/release.cjs');
 const controls = require('./资源/controls.cjs');
-const home = homedir();
-const codexHome = join(home, '.codex');
-const installedCopy = process.platform === 'darwin' &&
-  (!process.env.CODEX_HOME || process.env.CODEX_HOME === codexHome) &&
-  __dirname === join(codexHome, 'plugins/cache/glow-local/composer-glow', version);
+const installedCopy = isInstalledPlugin(version);
 
 let activation;
 async function activate() {

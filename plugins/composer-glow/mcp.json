@@ -6,7 +6,7 @@
       "command": "zsh",
       "args": [
         "-f",
-        "${PLUGIN_ROOT}/流光管理.command",
+        "${PLUGIN_ROOT}/bootstrap.zsh",
         "mcp"
       ],
       "cwd": "${PLUGIN_ROOT}"

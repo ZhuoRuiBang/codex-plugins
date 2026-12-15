@@ -13,8 +13,8 @@ module.exports = function mountToolbar(appearance, css, mountPanel) {
   const style = new CSSStyleSheet();
   style.replaceSync(css);
   shadow.adoptedStyleSheets = [style];
-  const { trigger, panel, note, alert, reset, refresh, renderInputs, updateRelease } =
-    mountPanel(shadow, appearance, { edit, flush, onRefresh });
+  const { trigger, panel, note, alert, reset, refresh, picker, renderInputs, updateRelease } =
+    mountPanel(shadow, appearance, { edit, flush, onRefresh, preview: previewPair, change: changePalette });
   function onRefresh() {
     alert.textContent = '';
     refreshQueued = true;
@@ -22,12 +22,25 @@ module.exports = function mountToolbar(appearance, css, mountPanel) {
   }
 
   const preview = new CSSStyleSheet();
+  let pair = null, paletteRequest = null;
+  function previewPair(colors) {
+    if (stopped) return;
+    pair = colors;
+    if (pair || differs(saved) || pending?.kind === 'save') showDraft();
+    else clearPreview();
+  }
+  function changePalette(action) {
+    return new Promise((resolve, reject) => {
+      paletteRequest = { action, resolve, reject };
+      flush();
+    });
+  }
   function clearPreview() {
     if (document.adoptedStyleSheets.includes(preview))
       document.adoptedStyleSheets = document.adoptedStyleSheets.filter(sheet => sheet !== preview);
   }
   function showDraft() {
-    const vars = appearance.variables(draft);
+    const vars = appearance.variables(pair ? { ...draft, ...pair } : draft);
     const rules = appearance.variableNames.map(name => {
       const key = '--cg-' + name;
       return key + ':' + (vars[key] || 'initial') + ' !important;';
@@ -45,18 +58,18 @@ module.exports = function mountToolbar(appearance, css, mountPanel) {
   const differs = value => Object.keys(value).some(key => draft[key] !== value[key]);
   function render(message = '') {
     renderInputs(draft, busy);
-    reset.disabled = busy || !differs(appearance.defaults);
+    reset.disabled = busy || !!paletteRequest || !differs(appearance.defaults);
     refresh.disabled = busy || refreshQueued || pending?.kind === 'status';
     clearTimeout(noteTimer);
-    if (pending?.kind === 'save' || differs(saved)) message = '保存中…';
+    if (pending?.kind === 'save' || paletteRequest || differs(saved)) message = '保存中…';
     else if (pending?.kind === 'status') message = '检查中…';
     if (note.textContent !== message) note.textContent = message;
     if (message && !pending && !saveTimer) {
       noteTimer = setTimeout(() => { note.textContent = ''; }, 2400);
     }
   }
-  function edit(change, continuous = false) {
-    if (stopped || busy || !isOpen()) return;
+  function edit(change, continuous = false, confirmed = false) {
+    if (stopped || busy || (!isOpen() && !confirmed)) return;
     const value = appearance.validate({ ...draft, ...change });
     if (!differs(value)) return;
     draft = value;
@@ -81,7 +94,8 @@ module.exports = function mountToolbar(appearance, css, mountPanel) {
       const fields = [...edited];
       edited.clear();
       if (differs(saved)) return submit({ kind:'save', settings:draft, fields });
-      clearPreview();
+      if (!pair) clearPreview();
+      if (paletteRequest) return submit({ kind:'palette', action:paletteRequest.action });
       if (refreshQueued) {
         refreshQueued = false;
         return submit({ kind:'status' });
@@ -93,7 +107,7 @@ module.exports = function mountToolbar(appearance, css, mountPanel) {
     const send = deliver;
     pending = event;
     deliver = null;
-    busy = event.kind === 'read';
+    busy = event.kind === 'read' || event.kind === 'palette';
     render();
     send(event);
   }
@@ -112,8 +126,16 @@ module.exports = function mountToolbar(appearance, css, mountPanel) {
       }
       trigger.disabled = false;
       if (reply?.release) updateRelease(reply.release);
+      if (reply?.palettes) picker.setList(reply.palettes);
+      if (reply?.paletteError) picker.showError(reply.paletteError);
       let message = '';
-      if (last?.kind === 'save') {
+      if (last?.kind === 'palette') {
+        if (reply?.result) {
+          paletteRequest.resolve(reply.result);
+          message = last.action.type === 'add' ? '已保存' : '已移除';
+        } else paletteRequest.reject(new Error(reply?.error || '未能保存自定义配色。'));
+        paletteRequest = null;
+      } else if (last?.kind === 'save') {
         // 写入期间仍可拖动。旧响应只更新已保存的基准，不回写较新的控件值。
         if (reply?.settings) {
           saved = appearance.validate(reply.settings);
@@ -150,6 +172,7 @@ module.exports = function mountToolbar(appearance, css, mountPanel) {
   }
   function closePanel() {
     alert.textContent = '';
+    picker.cancel();
     if (saveTimer) flush();
     trigger.setAttribute('aria-expanded', 'false');
   }
@@ -162,7 +185,7 @@ module.exports = function mountToolbar(appearance, css, mountPanel) {
     }
   });
   panel.addEventListener('keydown', e => {
-    if (e.key === 'Escape') {
+    if (e.key === 'Escape' && !e.isComposing) {
       e.preventDefault();
       panel.hidePopover();
       trigger.focus();

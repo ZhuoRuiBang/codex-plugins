@@ -199,7 +199,7 @@ function run(argv) {
   const uid = command('/usr/bin/id', ['-u']).text;
   if (!/^[1-9]\d*$/.test(uid)) throw new Error('请用当前 Mac 登录用户运行。');
   if (argv[0] === '--status') return describe(uid);
-  if (argv.length !== 1 || argv[0] !== base) throw new Error('请在「流光管理」中开启常驻。');
+  if (argv.length !== 1 || argv[0] !== base) throw new Error('请在 Codex 中启用「输入框流光」插件。');
   readBinding();
 
   workspace.notificationCenter.addObserverSelectorNameObject(

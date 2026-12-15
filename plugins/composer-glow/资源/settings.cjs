@@ -5,19 +5,25 @@ const http = require('node:http');
 const { join } = require('node:path');
 const { randomBytes } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
-const { readAppearance, saveAppearance, manage } = require('./controls.cjs');
+const { readAppearance, saveAppearance, readPalettes, changePalette, manage } = require('./controls.cjs');
 const { layers } = require('./effects.cjs');
+const { isInstalledPlugin } = require('./release.cjs');
+
+if (!isInstalledPlugin(require('../plugin.json').version)) {
+  console.error('请从 Codex 已安装的「输入框流光」插件目录打开备用面板。');
+  process.exit(1);
+}
 
 // 备用管理页只提供这些固定资源。不把来自浏览器的路径传给文件系统。
 const prefix = '/' + randomBytes(24).toString('hex') + '/';
 const pages = new Map([
   [prefix, ['text/html', '管理面板.html']],
-  ...layers.map(name => [prefix + name, ['text/css', name]]),
-  [prefix + 'appearance.js', ['text/javascript', 'appearance.js']]
+  ...[...layers, 'palettes.css'].map(name => [prefix + name, ['text/css', name]]),
+  ...['appearance.js', 'palettes.js'].map(name => [prefix + name, ['text/javascript', name]])
 ]);
 for (const [route, [type, name]] of pages) {
   const path = join(__dirname, name);
-  if (!fs.lstatSync(path).isFile()) throw new Error('请检查流光安装包是否完整。');
+  if (!fs.lstatSync(path).isFile()) throw new Error('请检查流光插件文件是否完整。');
   pages.set(route, [type, fs.readFileSync(path)]);
 }
 
@@ -66,16 +72,17 @@ const server = http.createServer({ requestTimeout: 10000, headersTimeout: 5000 }
   }
 
   const management = req.url === prefix + 'management';
-  if (!management && req.url !== prefix + 'settings') return reject(404, '页面不存在。');
+  const palettes = req.url === prefix + 'palettes';
+  if (!management && !palettes && req.url !== prefix + 'settings') return reject(404, '页面不存在。');
   const respond = async body => {
     timer.refresh();
     try {
-      const result = management ? await manage(body) :
-        req.method === 'GET' ? readAppearance() : saveEdit(body);
+      if (palettes) return json(200, body ? changePalette(body) : readPalettes());
+      const result = management ? await manage(body) : body ? saveEdit(body) : readAppearance();
       json(200, result);
     } catch (error) {
       if (error.statusCode) reject(error.statusCode, error.message);
-      else reject(500, '流光操作未完成，请检查安装包。');
+      else reject(500, '流光操作未完成，请检查插件文件。');
     }
   };
   if (req.method === 'GET') {
@@ -119,7 +126,7 @@ function close() {
   server.closeAllConnections();
 }
 server.once('error', () => {
-  console.error('无法打开本机管理面板，请在插件的 composer-glow 目录中重试「./流光管理.command panel」。');
+  console.error('无法打开备用面板，请从已安装的插件目录重新运行 /bin/zsh -f ./bootstrap.zsh panel。');
   process.exitCode = 1;
 });
 server.listen(0, '127.0.0.1', () => {
