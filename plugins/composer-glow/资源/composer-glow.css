@@ -1,0 +1,56 @@
+/* 聊天页的圆角在根节点，首页在 body。绘制范围只包括输入框的装饰层。 */
+@media screen and (forced-colors: none) {
+  :is(
+    [data-composer-surface-variant][data-composer-overflow]:not([data-composer-appearance="discussion"]),
+    [data-composer-surface-variant]:not([data-composer-overflow], [data-composer-appearance="discussion"])
+      [data-composer-body][data-composer-layout]
+  ):has([data-composer-input]):not(
+    [inert], [inert] *, [hidden], [hidden] *, [data-codex-inactive-chat-pane] *
+  )::after {
+    content: "";
+    display: var(--cg-display, block);
+    position: absolute;
+    inset: 0;
+    z-index: 11;
+    box-sizing: border-box;
+    pointer-events: none;
+    user-select: none;
+    border-radius: inherit;
+    contain: strict;
+    transform: var(--cg-layer, none);
+    padding: var(--cg-width, 1px);
+    mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    mask-composite: exclude;
+    background:
+      var(--cg-orbit, none),
+      var(--cg-rail, linear-gradient(110deg, #16badc, #457bff 36%, #7665ff 66%, #b477f4));
+    animation: var(--cg-motion, none);
+  }
+
+  /* 每组前两层为青紫光点，后两层为略微滞后的柔光。渐变中心沿外框移动，
+     半圈后对调两束光的位置。仅让输入框描边参与动画。 */
+  @media (prefers-reduced-motion: no-preference) and (update: fast) {
+    :root:not([data-reduced-motion="true"]) [data-composer-surface-variant]:not(
+      [data-composer-appearance="discussion"]
+    ) {
+      --cg-layer: var(--cg-still, translateZ(0) var(--cg-flip, scaleX(1)));
+      --cg-motion: var(--cg-still, cg-border-loop var(--cg-period, 5.6s) linear var(--cg-delay, -0.95s) infinite);
+      --cg-orbit: var(--cg-still,
+        radial-gradient(circle, #fff 9px, var(--cg-a, #59eaff) 15px, transparent 45px) center / 200% 200% no-repeat,
+        radial-gradient(circle, #fff 9px, var(--cg-b, #d0a1ff) 15px, transparent 45px) center / 200% 200% no-repeat,
+        radial-gradient(circle, var(--cg-tail-a, #59eaffbb), transparent 76px) center / 200% 200% no-repeat,
+        radial-gradient(circle, var(--cg-tail-b, #d0a1ffbb), transparent 76px) center / 200% 200% no-repeat);
+    }
+  }
+}
+
+@keyframes cg-border-loop {
+  0%, 100% { background-position: 100% 100%, 0% 0%, 100% 50%, 0% 50%, 0 0 }
+  3.5% { background-position: 91.86% 100%, 8.14% 0%, 100% 100%, 0% 0%, 0 0 }
+  43% { background-position: 0% 100%, 100% 0%, 8.14% 100%, 91.86% 0%, 0 0 }
+  46.5% { background-position: 0% 50%, 100% 50%, 0% 100%, 100% 0%, 0 0 }
+  50% { background-position: 0% 0%, 100% 100%, 0% 50%, 100% 50%, 0 0 }
+  53.5% { background-position: 8.14% 0%, 91.86% 100%, 0% 0%, 100% 100%, 0 0 }
+  93% { background-position: 100% 0%, 0% 100%, 91.86% 0%, 8.14% 100%, 0 0 }
+  96.5% { background-position: 100% 50%, 0% 50%, 100% 0%, 0% 100%, 0 0 }
+}

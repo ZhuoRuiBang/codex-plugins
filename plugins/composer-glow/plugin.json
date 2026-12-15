@@ -1,0 +1,35 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "composer-glow",
+  "version": "1.2.1",
+  "description": "在 macOS 版 Codex 中调整输入框流光，使用本机辅助程序显示动态边框和右上角设置浮层。",
+  "keywords": [
+    "Codex",
+    "流光",
+    "输入框",
+    "macOS",
+    "composer"
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "输入框流光",
+        "shortDescription": "为 macOS 版 Codex 添加可调色的流光边框",
+        "longDescription": "首次加载时会在 Mac 上安装并启动流光辅助程序，添加登录项。从官方图标启动时，窗口可能重开一次。点击分享左侧的圆环或在对话里调整外观，改动会自动保存。在插件中心卸载后，流光和圆环会消失，同时清理辅助程序、登录项、流光设置和运行记录。",
+        "category": "Productivity",
+        "capabilities": [
+          "Read",
+          "Write"
+        ],
+        "brandColor": "#5466DB",
+        "logo": "./assets/glow.svg",
+        "composerIcon": "./assets/glow.svg",
+        "defaultPrompt": [
+          "查看输入框流光状态和当前配色",
+          "把输入框流光改为海盐色，每圈 8 秒",
+          "恢复默认的青紫流光"
+        ]
+      }
+    }
+  }
+}

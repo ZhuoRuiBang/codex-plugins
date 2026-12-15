@@ -1,0 +1,20 @@
+{
+  "name": "glow-local",
+  "interface": {
+    "displayName": "本机流光"
+  },
+  "plugins": [
+    {
+      "name": "composer-glow",
+      "source": {
+        "source": "local",
+        "path": "./plugins/composer-glow"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

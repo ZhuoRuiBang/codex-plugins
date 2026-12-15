@@ -1,0 +1,15 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "composer_glow": {
+      "type": "stdio",
+      "command": "zsh",
+      "args": [
+        "-f",
+        "${PLUGIN_ROOT}/流光管理.command",
+        "mcp"
+      ],
+      "cwd": "${PLUGIN_ROOT}"
+    }
+  }
+}

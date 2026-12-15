@@ -1,0 +1,780 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>流光管理</title>
+  <link rel="stylesheet" href="composer-glow.css">
+  <script src="appearance.js"></script>
+  <style>
+    :root { color-scheme: light dark }
+    body {
+      margin: 0;
+      min-height: 100svh;
+      display: grid;
+      place-items: center;
+      background: light-dark(#f4f5f7, #101012);
+    }
+    body:has([data-theme="dark"]) { color-scheme: dark }
+    body:has([data-theme="light"]) { color-scheme: light }
+    #cg-preview { width: min(836px, 100%); padding: 30px 24px }
+    #cg-preview .cursor-interaction { cursor: pointer }
+    #cg-preview .caption { display: block; margin: 16px 0 0; text-align: center; color: var(--dim); font-size: 12px }
+  </style>
+</head>
+<body>
+<div id="cg-preview" class="viz-dotted-background">
+  <style>
+    #cg-preview {
+      --ink: light-dark(#202126, #eeeef2);
+      --dim: light-dark(#60626c, #b4b4bf);
+      --paper: light-dark(#fff, #262628);
+      --tint: light-dark(#e6e8ed, #343438);
+      --tone: light-dark(#3458bd, #a7bcff);
+      --depth: light-dark(#2125410c, #0003);
+      --hairline: light-dark(#dde0e7, #36363b);
+      --well: light-dark(#ffffffb8, #1a1a1e);
+      --slider: light-dark(#304bbb, #9aabff);
+      color: var(--ink);
+      font: 14px/1.55 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+      min-width: 0;
+      container-type: inline-size;
+    }
+    #cg-preview, #cg-preview * { box-sizing: border-box }
+    #cg-preview[data-theme="dark"] { color-scheme: dark; background-color: #101012 }
+    #cg-preview[data-theme="light"] { color-scheme: light; background-color: #f4f5f7 }
+    #cg-preview [hidden] { display: none !important }
+    #cg-preview .surface {
+      max-width: 788px;
+      margin: auto;
+      padding: 18px 25px 20px;
+      background: var(--well);
+      border: 1px solid var(--hairline);
+      border-radius: 18px;
+    }
+    #cg-preview :is(.bar, .tools, .file) { display: flex; align-items: center }
+    #cg-preview .bar { gap: 4px; min-height: 34px }
+    #cg-preview .name { margin: 0 0 0 4px; font-size: 15px; font-weight: 560 }
+    #cg-preview .spacer { flex: 1 }
+    #cg-preview button {
+      color: var(--dim);
+      font: inherit;
+      font-size: 13px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 0 8px;
+      background: none;
+      border: 0;
+      min-height: 32px;
+      min-width: 32px;
+      border-radius: 9px;
+    }
+    #cg-preview button:hover:not(:disabled), #cg-preview button[aria-pressed="true"] {
+      color: var(--ink);
+      background: var(--tint);
+    }
+    #cg-preview button:focus-visible { outline: 2px solid var(--tone); outline-offset: 1px }
+    #cg-preview svg {
+      flex-shrink: 0;
+      width: 18px;
+      height: 18px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.65;
+      stroke-linejoin: round;
+      stroke-linecap: round;
+    }
+    #cg-preview .layout {
+      display: grid;
+      grid-template-columns: minmax(0, 0fr) minmax(0, 1fr);
+      padding-top: 20px;
+      align-items: stretch;
+    }
+    #cg-preview .layout.open { grid-template-columns: minmax(0, .32fr) minmax(0, 1fr) }
+    #cg-preview aside { min-width: 0; overflow: hidden; white-space: nowrap }
+    #cg-preview nav {
+      display: grid;
+      gap: 4px;
+      padding: 3px 12px 4px 0;
+    }
+    #cg-preview nav button { justify-content: flex-start; padding-inline: 10px; gap: 9px }
+    #cg-preview .pane { display: grid; grid-template-columns: minmax(0, 1fr); gap: 13px; min-width: 0; align-content: end }
+    #cg-preview .bubble {
+      max-width: 85%;
+      justify-self: end;
+      background: var(--tint);
+      padding: 9px 15px;
+      border-radius: 17px;
+      font-size: 14px;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      max-height: 126px;
+      overflow: auto;
+    }
+    #cg-preview [data-composer-surface-variant] {
+      position: relative;
+      isolation: isolate;
+      border-radius: 22px;
+      background: var(--paper);
+      padding: 14px 10px 9px;
+      box-shadow: 0 5px 20px var(--depth);
+      min-width: 0;
+    }
+    #cg-preview textarea {
+      display: block;
+      width: 100%;
+      min-height: 40px;
+      max-height: 166px;
+      field-sizing: content;
+      padding: 0 7px;
+      margin: 0 0 3px;
+      border: 0;
+      outline: 0;
+      resize: none;
+      color: var(--ink);
+      font: inherit;
+      font-size: 15px;
+      line-height: 24px;
+      background: transparent;
+      caret-color: var(--tone);
+      scrollbar-color: var(--dim) transparent;
+      scrollbar-width: thin;
+    }
+    #cg-preview textarea::placeholder { color: var(--dim); opacity: 1 }
+    #cg-preview textarea::selection { background: light-dark(#dce6ff, #3e4870) }
+    #cg-preview .tools { color: var(--dim); font-size: 13px; gap: 6px }
+    #cg-preview .tools button { border-radius: 50%; padding: 0 }
+    #cg-preview .tools .add svg { width: 21px; height: 21px }
+    #cg-preview .file {
+      color: var(--ink);
+      background: color-mix(in srgb, var(--ink) 6%, var(--paper));
+      width: fit-content;
+      gap: 6px;
+      border-radius: 10px;
+      margin: 0 6px 10px;
+      padding: 0 0 0 9px;
+      font-size: 13px;
+    }
+    #cg-preview .file > svg { color: var(--tone); width: 16px }
+    #cg-preview .file { max-width: calc(100% - 12px); overflow-wrap: anywhere }
+    #cg-preview .file button { padding: 0 }
+    #cg-preview .tools .send { background: var(--ink); color: var(--paper) }
+    #cg-preview .tools .send:disabled { opacity: .4; cursor: default }
+    #cg-preview .tools .send:hover:not(:disabled) { background: var(--ink); color: var(--paper); opacity: .82 }
+    #cg-preview .tools .send:focus-visible { outline-offset: 2px }
+    #cg-preview .strength { position: relative }
+    #cg-preview .strength > button { border-radius: 8px; padding: 0 5px; gap: 4px }
+    #cg-preview .strength > button svg { width: 14px }
+    #cg-preview .menu {
+      position: absolute;
+      z-index: 15;
+      inset: auto 0 calc(100% + 6px) auto;
+      width: 134px;
+      padding: 5px;
+      background: var(--paper);
+      border-radius: 12px;
+      box-shadow: 0 5px 24px light-dark(#17254321,#0008);
+    }
+    #cg-preview .menu button { width: 100%; border-radius: 7px; justify-content: flex-start; padding: 0 9px }
+    #cg-preview .menu button[aria-pressed="true"] { font-weight: 600 }
+    #cg-preview:is([data-paused], [data-away]) [data-composer-surface-variant]::after { animation-play-state: paused }
+    #cg-preview :is(.heading,.footer,.row-title,.palette,.picker,.choice) {
+      display: flex; align-items: center; gap: 10px;
+    }
+    #cg-preview :is(.heading,.footer,.row-title) { justify-content: space-between }
+    #cg-preview .heading { margin-bottom: 13px; flex-wrap: wrap; gap: 4px }
+    #cg-preview .heading h1 { margin-right: auto }
+    #cg-preview .manager { padding: 0 0 18px }
+    #cg-preview :is(.service-row,.actions,.state) {
+      display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+    }
+    #cg-preview .service-row { justify-content: space-between; gap: 10px }
+    #cg-preview .state { font-size: 13px; font-weight: 520; padding-left: 3px }
+    #cg-preview .state::before {
+      content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--dim); margin-right: 2px;
+    }
+    #cg-preview .state[data-running]::before { background: light-dark(#188555,#54cf92) }
+    #cg-preview .state button { color: var(--tone); font-weight: 400 }
+    #cg-preview .state svg { width: 14px; height: 14px }
+    #cg-preview #details[aria-expanded=true] svg { transform: rotate(180deg) }
+    #cg-preview .actions { gap: 4px }
+    #cg-preview .actions button { padding-inline: 11px; color: var(--ink) }
+    #cg-preview .actions button.toggle { background: var(--well); border: 1px solid var(--hairline) }
+    #cg-preview .actions button.toggle:hover:not(:disabled) { background: var(--tint) }
+    #cg-preview .service-log {
+      border: 1px solid var(--hairline); border-radius: 11px; margin: 10px 0 0;
+      padding: 13px 16px; background: var(--well); font-size: 13px;
+    }
+    #cg-preview .service-log pre {
+      font: inherit; color: var(--dim); margin: 0; white-space: pre-wrap;
+      overflow-wrap: anywhere; line-height: 1.7; font-variant-numeric: tabular-nums;
+    }
+    #cg-preview .manager .hint { margin: 8px 0 0 3px; white-space: pre-line; overflow-wrap: anywhere }
+    #cg-preview .manager .hint:empty { display: none }
+    #cg-preview h1 { font-size: 23px; letter-spacing: -.03em; margin: 0; font-weight: 610 }
+    #cg-preview button:not(:disabled) { cursor: pointer }
+    #cg-preview :is(input, button):disabled { opacity: .47 }
+    #cg-preview .preferences {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 22px 42px;
+      padding: 26px 4px; margin: 0; min-width: 0; border: 0;
+    }
+    #cg-preview .row-title { font-weight: 550; margin: 0 0 9px }
+    #cg-preview .row-title :is(output,small) {
+      color: var(--dim); font-size: 13px; font-weight: 430; font-variant-numeric: tabular-nums;
+    }
+    #cg-preview .swatches { display: flex; gap: 12px; align-items: center; min-height: 38px }
+    #cg-preview .swatches button {
+      display: block; width: 31px; height: 31px; min-width: 31px; min-height: 31px; padding: 0;
+      border-radius: 50%; background: linear-gradient(125deg, var(--from) 13%, var(--to) 87%);
+      box-shadow: inset 0 0 0 1px #0001;
+    }
+    #cg-preview .swatches button[aria-pressed="true"] { outline: 2px solid var(--ink); outline-offset: 2px }
+    #cg-preview .swatches button:hover { filter: saturate(1.3) }
+    #cg-preview :is(button,input):focus-visible { outline: 2px solid var(--slider); outline-offset: 3px }
+    #cg-preview .choice { gap: 3px; background: var(--tint); border-radius: 11px; padding: 3px }
+    #cg-preview .choice button { flex: 1; padding: 0 4px; font-size: 13px; gap: 5px }
+    #cg-preview .choice button[aria-pressed="true"] {
+      background: light-dark(#fff,#505056); color: var(--ink); font-weight: 550;
+      box-shadow: 0 1px 3px var(--depth);
+    }
+    #cg-preview .choice svg { width: 16px; height: 16px }
+    #cg-preview .picker {
+      min-width: 0; flex: 1; padding: 5px 9px; gap: 9px; height: 38px; cursor: pointer;
+      background: var(--well); border: 1px solid var(--hairline); border-radius: 10px;
+    }
+    #cg-preview .picker:hover { border-color: var(--dim) }
+    #cg-preview .picker output { font: 13px ui-monospace,monospace; text-transform: uppercase }
+    #cg-preview input[type="color"] {
+      width: 25px; height: 25px; border: none; padding: 0; background: none; cursor: pointer;
+    }
+    #cg-preview input[type="color"]::-webkit-color-swatch-wrapper { padding: 0 }
+    #cg-preview input[type="color"]::-webkit-color-swatch { border: 1px solid #0002; border-radius: 6px }
+    #cg-preview input[type="range"] {
+      display: block; width: 100%; margin: 0; min-height: 24px; accent-color: var(--slider); cursor: pointer;
+    }
+    #cg-preview .footer { padding: 0 4px; gap: 12px }
+    #cg-preview .hint { font-size: 13px; color: var(--dim); margin: 0; text-wrap: pretty }
+    #cg-preview .hint[data-error] { color: light-dark(#af2832,#ffa29b) }
+    #cg-preview #retry { color: var(--tone); flex-shrink: 0 }
+    #cg-preview .reduce { display: none }
+    @media (prefers-reduced-motion: reduce), (update: slow) {
+      #cg-preview .reduce { display: block; margin: 6px 0 0; color: var(--dim); font-size: 12px }
+    }
+    @media (max-width: 620px) {
+      #cg-preview { padding: 18px 14px }
+      #cg-preview .preferences { grid-template-columns: 1fr; gap: 17px; padding: 20px 3px }
+      #cg-preview .heading { margin-bottom: 12px }
+      #cg-preview .actions { width: 100%; justify-content: space-between }
+      #cg-preview .actions button { padding-inline: 5px }
+      #cg-preview .state { width: 100% }
+      #cg-preview .footer { align-items: flex-start; flex-wrap: wrap }
+      #cg-preview .picker { gap: 6px; padding: 5px 7px }
+      #cg-preview .swatches { justify-content: space-between; gap: 4px }
+    }
+    #cg-preview .layout.open aside { visibility: visible }
+    #cg-preview aside[inert] { visibility: hidden }
+    @media (prefers-reduced-motion: no-preference) {
+      #cg-preview .layout { transition: grid-template-columns .24s cubic-bezier(.2, .75, .25, 1) }
+      #cg-preview button { transition: background-color .12s, color .12s }
+    }
+    @media (prefers-reduced-motion: reduce), (update: slow) {
+      #cg-preview .motion { display: none }
+    }
+    @media (forced-colors: active) {
+      #cg-preview [data-composer-surface-variant] { outline: 1px solid CanvasText }
+      #cg-preview [data-composer-surface-variant]:focus-within { outline: 2px solid Highlight }
+    }
+    @container (width < 570px) {
+      #cg-preview .surface { padding: 18px 8px }
+      #cg-preview .layout.open { grid-template-columns: minmax(0, .23fr) minmax(0, 1fr) }
+      #cg-preview nav span, #cg-preview .switch span { display: none }
+      #cg-preview nav { padding-right: 5px }
+      #cg-preview nav button { justify-content: center; padding: 0 }
+      #cg-preview .model { display: none }
+      #cg-preview textarea { font-size: 16px }
+    }
+    @media (pointer: coarse) {
+      #cg-preview button { min-height: 44px; min-width: 44px }
+      #cg-preview .bar { gap: 0 }
+      #cg-preview .tools { gap: 0 }
+    }
+  </style>
+  <header class="heading">
+    <h1>流光管理</h1>
+    <button type="button" id="refresh" title="刷新状态" aria-label="刷新状态" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 4v6h-6M3 20v-6h6M20 9a8.5 8.5 0 0 0-15-2M4 15a8.5 8.5 0 0 0 15 2"/></svg>
+    </button>
+    <button type="button" id="restore">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v6h6M3.5 10a8.5 8.5 0 1 1 2 8"/></svg>恢复默认
+    </button>
+  </header>
+  <section class="manager" aria-label="常驻管理" hidden>
+    <div class="service-row">
+      <div class="state">
+        <span id="state-label" role="status">正在查询常驻状态…</span>
+        <button type="button" id="details" aria-expanded="false" aria-controls="service-log">
+          查看状态<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+      </div>
+      <div class="actions">
+        <button type="button" data-action="start" title="请在 Codex 完全退出后使用">手动启动</button>
+        <button type="button" data-action="enable" hidden>更新常驻</button>
+        <button type="button" class="toggle" hidden></button>
+      </div>
+    </div>
+    <div id="service-log" class="service-log" hidden><pre></pre></div>
+    <p id="service-message" class="hint" role="status"></p>
+  </section>
+  <section class="surface" aria-label="实时预览">
+    <header class="bar">
+      <button type="button" class="sidebar cursor-interaction" aria-label="展开侧栏" aria-expanded="false" aria-controls="cg-sidebar">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>
+      </button>
+      <h2 class="name" aria-live="polite">新对话</h2>
+      <div class="spacer"></div>
+      <button type="button" class="switch cursor-interaction" aria-label="切换对话">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 3 4 4-4 4m4-4H4m4 6-4 4 4 4m-4-4h16"/></svg><span>切换对话</span>
+      </button>
+      <button type="button" class="motion cursor-interaction" aria-label="暂停预览" title="暂停预览">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14m8-14v14" stroke-width="3"/></svg>
+      </button>
+      <button type="button" class="theme cursor-interaction" aria-label="切换明暗外观">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14A8.5 8.5 0 0 1 10 4a8.5 8.5 0 1 0 10 10Z"/></svg>
+      </button>
+    </header>
+    <div class="layout">
+      <aside id="cg-sidebar" inert>
+        <nav aria-label="预览对话">
+          <button type="button" class="cursor-interaction" aria-label="新对话" aria-pressed="true">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 13v4a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4h4M10 11l8-8a2 2 0 0 1 3 3l-8 8-4 1Z"/></svg><span>新对话</span>
+          </button>
+          <button type="button" class="cursor-interaction" aria-label="多行草稿" aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-8l-6 3v-5a3 3 0 0 1-1-2V7a3 3 0 0 1 3-3Z"/><path d="M8 9h8m-8 4h5"/></svg><span>多行草稿</span>
+          </button>
+        </nav>
+      </aside>
+      <div class="pane">
+        <div class="bubble" role="status" hidden></div>
+        <div data-composer-surface-variant="default" data-composer-overflow="auto" data-composer-layout="multiline">
+          <div class="file" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7-5 5 5 5m10-10 5 5-5 5m-3-14-4 18"/></svg>
+            composer-glow.css
+            <button type="button" class="remove cursor-interaction" aria-label="移除示例附件">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg>
+            </button>
+          </div>
+          <textarea data-composer-input rows="1" aria-label="试打文字，仅在预览中显示" placeholder="向 Codex 提问" spellcheck="false" autocomplete="off" autocorrect="off"></textarea>
+          <div class="tools">
+            <button type="button" class="add cursor-interaction" aria-label="添加示例附件" aria-pressed="false">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16M12 4v16"/></svg>
+            </button>
+            <div class="spacer"></div>
+            <span class="model">GPT-6.3 Astra</span>
+            <div class="strength">
+              <button type="button" class="level cursor-interaction" aria-expanded="false" aria-controls="cg-menu" aria-label="思考强度">
+                <span>高</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+              <div class="menu" id="cg-menu" role="group" aria-label="思考强度" hidden>
+                <button type="button" class="cursor-interaction" aria-pressed="false">低</button>
+                <button type="button" class="cursor-interaction" aria-pressed="false">中</button>
+                <button type="button" class="cursor-interaction" aria-pressed="true">高</button>
+              </div>
+            </div>
+            <button type="button" class="send cursor-interaction" aria-label="在本地预览发送效果" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V5m-6 6 6-6 6 6" stroke-width="2.1"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <small class="caption">实时预览 · 试打的文字只留在本页</small>
+  </section>
+  <fieldset class="preferences" aria-label="外观选项">
+    <div>
+      <div class="row-title" id="palette-label">配色 <small id="palette-name"></small></div>
+      <div class="swatches" role="group" aria-labelledby="palette-label"></div>
+    </div>
+    <div>
+      <div class="row-title" id="mode-label">边框效果</div>
+      <div class="choice" id="mode" role="group" aria-labelledby="mode-label">
+        <button type="button" data-value="animated">流光</button>
+        <button type="button" data-value="static">静态</button>
+        <button type="button" data-value="off">隐藏</button>
+      </div>
+    </div>
+    <div>
+      <div class="row-title">自选颜色</div>
+      <div class="palette">
+        <label class="picker"><input type="color" id="first" aria-label="第一束光颜色"><output for="first"></output></label>
+        <label class="picker"><input type="color" id="second" aria-label="第二束光颜色"><output for="second"></output></label>
+      </div>
+    </div>
+    <div>
+      <div class="row-title" id="direction-label">流动方向</div>
+      <div class="choice" id="direction" role="group" aria-labelledby="direction-label">
+        <button type="button" data-value="forward"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 4v6h-6M20.5 10a8.5 8.5 0 1 0-2 8"/></svg>顺时针</button>
+        <button type="button" data-value="reverse"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v6h6M3.5 10a8.5 8.5 0 1 1 2 8"/></svg>逆时针</button>
+      </div>
+    </div>
+    <div>
+      <label class="row-title" for="width">边框粗细 <output for="width"></output></label>
+      <input type="range" id="width" min="1" max="3" step="0.5" value="1">
+    </div>
+    <div>
+      <label class="row-title" for="seconds">每圈用时 <output for="seconds"></output></label>
+      <input type="range" id="seconds" min="2" max="12" step="0.1" value="5.6">
+      <p class="reduce">当前设备设置只显示静态边框。</p>
+    </div>
+  </fieldset>
+  <footer class="footer">
+    <p class="hint" role="status" aria-live="polite"></p>
+    <button type="button" id="retry" hidden>重试</button>
+  </footer>
+</div>
+<script>
+(() => {
+  const root = document.getElementById("cg-preview");
+  const get = selector => root.querySelector(selector);
+  const editor = get("textarea");
+  const threads = Array.from(root.querySelectorAll("nav button"));
+  const pages = [
+    { text: "", file: false, bubble: "" },
+    { text: ["把流光贴在输入框的圆角上。", "展开侧栏时跟着边框一起移动，", "换行时也保持原来的速度。"].join(String.fromCharCode(10)), file: true, bubble: "" }
+  ];
+  let current = 0;
+  let dark = matchMedia("(prefers-color-scheme: dark)").matches;
+  const setLabel = (element, text) => {
+    element.setAttribute("aria-label", text);
+    element.setAttribute("data-tooltip", text);
+  };
+  function update() {
+    const page = pages[current];
+    if (!CSS.supports("field-sizing", "content")) {
+      editor.style.height = "auto";
+      editor.style.height = editor.scrollHeight + "px";
+    }
+    get(".file").hidden = !page.file;
+    get(".add").setAttribute("aria-pressed", String(page.file));
+    setLabel(get(".add"), page.file ? "移除示例附件" : "添加示例附件");
+    get(".send").disabled = !editor.value.trim() && !page.file;
+    get(".bubble").textContent = page.bubble;
+    get(".bubble").hidden = !page.bubble;
+  }
+  function select(index) {
+    pages[current].text = editor.value;
+    current = index;
+    threads.forEach((button, i) => button.setAttribute("aria-pressed", String(i === current)));
+    get(".name").textContent = threads[current].getAttribute("aria-label");
+    editor.value = pages[current].text;
+    update();
+  }
+  const toggleFile = () => {
+    pages[current].file = !pages[current].file;
+    update();
+    editor.focus();
+  };
+  function showMenu(show) {
+    get(".menu").hidden = !show;
+    get(".level").setAttribute("aria-expanded", String(show));
+  }
+  function theme() {
+    const glyph = get(".theme svg");
+    glyph.innerHTML = dark
+      ? '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>'
+      : '<path d="M20 14A8.5 8.5 0 0 1 10 4a8.5 8.5 0 1 0 10 10Z"/>';
+    setLabel(get(".theme"), dark ? "切换到浅色" : "切换到深色");
+  }
+  threads.forEach((button, index) => button.onclick = () => select(index));
+  get(".switch").onclick = () => select(1 - current);
+  get(".sidebar").onclick = () => {
+    const open = get(".layout").classList.toggle("open");
+    get("aside").inert = !open;
+    get(".sidebar").setAttribute("aria-expanded", String(open));
+    setLabel(get(".sidebar"), open ? "收起侧栏" : "展开侧栏");
+  };
+  get(".theme").onclick = () => {
+    dark = !dark;
+    root.dataset.theme = dark ? "dark" : "light";
+    theme();
+  };
+  function pausePreview(still) {
+    root.toggleAttribute("data-paused", still);
+    get(".motion svg").innerHTML = still ? '<path d="M7 4v16l13-8Z"/>' : '<path d="M8 5v14m8-14v14" stroke-width="3"/>';
+    const title = still ? "继续预览" : "暂停预览";
+    get(".motion").title = title;
+    setLabel(get(".motion"), title);
+  }
+  get(".motion").onclick = () => pausePreview(!root.hasAttribute("data-paused"));
+  get(".add").onclick = get(".remove").onclick = toggleFile;
+  get(".level").onclick = () => showMenu(get(".menu").hidden);
+  get(".menu").querySelectorAll("button").forEach(button => {
+    button.onclick = () => {
+      get(".menu [aria-pressed=true]").setAttribute("aria-pressed", "false");
+      button.setAttribute("aria-pressed", "true");
+      get(".level span").textContent = button.textContent;
+      showMenu(false);
+      get(".level").focus();
+    };
+  });
+  document.addEventListener("pointerdown", event => {
+    if (!get(".strength").contains(event.target)) showMenu(false);
+  });
+  get(".strength").onfocusout = event => {
+    if (!get(".strength").contains(event.relatedTarget)) showMenu(false);
+  };
+  root.onkeydown = event => {
+    if (event.key === "Escape" && !get(".menu").hidden) {
+      showMenu(false);
+      get(".level").focus();
+    }
+  };
+  get(".send").onclick = () => {
+    const page = pages[current];
+    page.bubble = [page.file ? "composer-glow.css" : "", editor.value.trim()].filter(Boolean).join(String.fromCharCode(10));
+    editor.value = "";
+    page.file = false;
+    update();
+    editor.focus();
+  };
+  editor.addEventListener("input", update);
+  if (!CSS.supports("field-sizing", "content")) {
+    new ResizeObserver(update).observe(get(".layout"));
+  }
+  let visible = true;
+  const visibility = () => root.toggleAttribute("data-away", document.hidden || !visible);
+  new IntersectionObserver(([entry]) => {
+    visible = entry.isIntersecting;
+    visibility();
+  }).observe(root);
+  document.addEventListener("visibilitychange", visibility);
+  theme();
+  update();
+
+  const { defaults, palettes, validate, variables } = GlowAppearance;
+  const controls = get(".preferences");
+  const hint = get(".footer .hint");
+  const retry = get("#retry");
+  const local = location.protocol === "http:" && location.hostname === "127.0.0.1" &&
+    /^\/[0-9a-f]{48}\/$/.test(location.pathname);
+  const pageId = local ? crypto.randomUUID() : null;
+  let draft = defaults, busy = false, needsRepair = false;
+  let revision = 0, saveTimer = 0, saving = false, saveError = "";
+  let service = null;
+  const manager = get(".manager");
+  const serviceNote = get("#service-message");
+  const toggle = get(".toggle");
+  const updateService = get('[data-action="enable"]');
+  let applied = {};
+  const differs = value => Object.keys(defaults).some(key => draft[key] !== value[key]);
+  function message(text, error = false) {
+    hint.textContent = text;
+    hint.toggleAttribute("data-error", error);
+  }
+  function renderPreferences() {
+    const vars = variables(draft);
+    for (const key of Object.keys(applied)) if (!(key in vars)) root.style.removeProperty(key);
+    for (const [key, value] of Object.entries(vars)) root.style.setProperty(key, value);
+    applied = vars;
+    let match = "自定义";
+    get(".swatches").querySelectorAll("button").forEach((button, index) => {
+      const [name, a, b] = palettes[index];
+      const selected = draft.first === a && draft.second === b;
+      button.setAttribute("aria-pressed", String(selected));
+      if (selected) match = name;
+    });
+    get("#palette-name").textContent = match;
+    for (const key of ["first", "second", "width", "seconds"]) {
+      const input = get("#" + key);
+      if (input.value !== String(draft[key])) input.value = draft[key];
+      const label = key === "width" ? draft.width + " px" :
+        key === "seconds" ? draft.seconds.toFixed(1) + " 秒" : draft[key];
+      get('output[for="' + key + '"]').textContent = label;
+      if (input.type === "range") input.setAttribute("aria-valuetext", label);
+    }
+    get("#mode").querySelectorAll("button").forEach(button => {
+      button.setAttribute("aria-pressed", String(button.dataset.value === draft.mode));
+    });
+    const moving = draft.mode === "animated";
+    get("#direction").querySelectorAll("button").forEach(button => {
+      button.setAttribute("aria-pressed", String((button.dataset.value === "reverse") === draft.reverse));
+      button.disabled = !moving;
+    });
+    get("#width").disabled = draft.mode === "off";
+    get("#seconds").disabled = !moving;
+    get(".motion").hidden = !moving;
+    get("#restore").disabled = busy || (!needsRepair && !differs(defaults));
+    controls.disabled = busy || needsRepair;
+    retry.hidden = !saveError || !service?.installed;
+    retry.disabled = busy;
+    get("#refresh").disabled = busy || saving;
+    for (const button of manager.querySelectorAll("button")) button.disabled = busy || saving;
+  }
+  function edit(changes, continuous = false) {
+    if (busy) return;
+    const next = validate({ ...draft, ...changes });
+    if (!differs(next) && !needsRepair && !saveError) return;
+    draft = next;
+    if (root.hasAttribute("data-paused")) pausePreview(false);
+    if (service?.installed) {
+      needsRepair = false;
+      saveError = "";
+      saving = true;
+      revision++;
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(flushSave, continuous ? 220 : 0);
+      message("正在保存…");
+    } else if (local) preferenceHint();
+    renderPreferences();
+  }
+  async function flushSave() {
+    if (!saveTimer) return;
+    clearTimeout(saveTimer);
+    saveTimer = 0;
+    const sent = revision;
+    try {
+      await request("settings", { pageId, revision: sent, settings: draft });
+      if (sent === revision) message("已自动保存");
+    } catch (error) {
+      if (sent === revision) {
+        saveError = "未能保存。" + error.message;
+        message(saveError, true);
+      }
+    } finally {
+      if (sent === revision) {
+        saving = false;
+        renderPreferences();
+      }
+    }
+  }
+  retry.onclick = () => edit(draft);
+  controls.addEventListener("change", flushSave);
+  window.addEventListener("pagehide", flushSave);
+  document.addEventListener("visibilitychange", () => { if (document.hidden) flushSave(); });
+  for (const [name, first, second] of palettes) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.title = name;
+    button.setAttribute("aria-label", name);
+    button.style.setProperty("--from", first);
+    button.style.setProperty("--to", second);
+    button.onclick = () => edit({ first, second });
+    get(".swatches").append(button);
+  }
+  controls.addEventListener("input", event => {
+    const input = event.target;
+    if (input instanceof HTMLInputElement)
+      edit({ [input.id]: input.type === "range" ? input.valueAsNumber : input.value }, true);
+  });
+  get("#mode").querySelectorAll("button").forEach(button => {
+    button.onclick = () => edit({ mode: button.dataset.value });
+  });
+  get("#direction").querySelectorAll("button").forEach(button => {
+    button.onclick = () => edit({ reverse: button.dataset.value === "reverse" });
+  });
+  get("#restore").onclick = () => edit(defaults);
+
+  function preferenceHint() {
+    if (!service) return message("请先刷新状态，当前仅可预览。");
+    if (!service.installed) return message("当前仅可预览。安装流光后，调整外观时会自动保存。");
+    if (saveError) return message(saveError, true);
+    message("调整外观时自动保存");
+  }
+  function serviceMessage(text, error = false) {
+    serviceNote.textContent = text;
+    serviceNote.toggleAttribute("data-error", error);
+  }
+  async function request(route, body) {
+    let response, result;
+    try {
+      response = await fetch(route, {
+        method: body ? "POST" : "GET",
+        headers: body ? { "Content-Type": "application/json" } : {},
+        body: body ? JSON.stringify(body) : undefined,
+        keepalive: route === "settings" && !!body,
+        cache: "no-store", credentials: "omit", mode: "same-origin",
+        signal: AbortSignal.timeout(body?.action ? 55000 : 12000)
+      });
+      result = await response.json();
+    } catch {
+      throw new Error("连接已断开，请从插件的 composer-glow 目录运行「./流光管理.command panel」。");
+    }
+    if (!response.ok) throw new Error(result.error || "操作未完成，请刷新状态。");
+    return result;
+  }
+  async function run(task) {
+    if (busy || saving) return;
+    busy = true;
+    renderPreferences();
+    try { await task(); }
+    finally { busy = false; renderPreferences(); }
+  }
+  async function refresh() {
+    try {
+      service = await request("management");
+    } catch (error) {
+      service = null;
+      serviceMessage(error.message, true);
+    }
+    get(".state").toggleAttribute("data-running", !!service?.running);
+    get("#state-label").textContent = !service ? "状态未知" : service.managed && !service.enabled ? "自动加载已暂停" : service.running ? "常驻已开启" :
+      service.enabled ? "监听未就绪" : service.installed ? "常驻已关闭" : "尚未安装";
+    get(".service-log pre").textContent = service?.details || "暂时无法查询状态。";
+    updateService.hidden = !service?.enabled;
+    updateService.textContent = service?.running ? "更新常驻" : "重新启用";
+    toggle.hidden = !service;
+    toggle.dataset.action = service?.enabled ? "disable" : "enable";
+    toggle.textContent = service?.managed ? (service.enabled ? "暂停自动加载" : "恢复自动加载") :
+      service?.enabled ? "关闭常驻" : service?.installed ? "开启常驻" : "安装并开启";
+    needsRepair = false;
+    if (!service?.installed || saveError) return preferenceHint();
+    message("正在读取本机设置…");
+    try {
+      draft = validate(await request("settings"));
+      preferenceHint();
+    } catch (error) {
+      needsRepair = true;
+      message(error.message + " 请刷新重试，或点「恢复默认」替换原设置。", true);
+    }
+  }
+  async function manage(action) {
+    const pending = { enable: "正在安装或更新常驻…", disable: "正在关闭常驻…",
+      start: "正在启动 Codex，请等待样式加载…" };
+    serviceMessage(pending[action]);
+    try {
+      const result = await request("management", { action });
+      serviceMessage(result.message);
+    } catch (error) {
+      serviceMessage(error.message, true);
+    }
+    await refresh();
+  }
+  get(".actions").addEventListener("click", event => {
+    const action = event.target.closest("button")?.dataset.action;
+    if (action) run(() => manage(action));
+  });
+  get("#refresh").onclick = () => run(async () => {
+    serviceMessage("");
+    await refresh();
+  });
+  get("#details").onclick = () => {
+    const log = get("#service-log");
+    log.hidden = !log.hidden;
+    get("#details").setAttribute("aria-expanded", String(!log.hidden));
+    if (!log.hidden) get("#refresh").click();
+  };
+  if (local) {
+    manager.hidden = false;
+    get("#refresh").hidden = false;
+    run(refresh);
+  }
+  else {
+    renderPreferences();
+    message("当前为离线预览。从插件的 composer-glow 目录运行「./流光管理.command panel」可管理流光并自动保存设置。");
+  }
+})();
+</script>
+</body>
+</html>

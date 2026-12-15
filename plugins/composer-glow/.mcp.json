@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "composer_glow": {
+      "command": "/bin/zsh",
+      "args": [
+        "-f",
+        "./流光管理.command",
+        "mcp"
+      ],
+      "cwd": "."
+    }
+  }
+}
