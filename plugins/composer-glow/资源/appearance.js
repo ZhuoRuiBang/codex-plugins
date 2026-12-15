@@ -6,6 +6,14 @@ const GlowAppearance = (() => {
     first: '#59eaff', second: '#d0a1ff', seconds: 5.6, width: 1,
     reverse: false, mode: 'animated'
   });
+  const ranges = {
+    width: { min: 1, max: 3, step: 0.5 },
+    seconds: { min: 2, max: 12, step: 0.1 }
+  };
+  const modes = [['流光', 'animated'], ['静态', 'static'], ['隐藏', 'off']];
+  const variableNames = [
+    'rail', 'a', 'b', 'tail-a', 'tail-b', 'width', 'period', 'delay', 'display', 'still', 'flip'
+  ];
   const palettes = [
     ['青紫 · 默认', defaults.first, defaults.second],
     ['海盐', '#26d7ab', '#2687ff'],
@@ -15,19 +23,34 @@ const GlowAppearance = (() => {
     ['月光', '#abc4e6', '#8690b3']
   ];
   const hex = color => typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color);
+  function inRange(value, { min, max, step }) {
+    // 乘以步长的倒数，避免 5.6 / 0.1 等浮点误差导致拒绝合法的滑块值。
+    return Number.isFinite(value) && value >= min && value <= max &&
+      Number.isInteger(value * (1 / step));
+  }
+
   function validate(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
         Object.keys(raw).length !== Object.keys(defaults).length ||
         !Object.keys(defaults).every(key => Object.hasOwn(raw, key)) ||
         !hex(raw.first) || !hex(raw.second) ||
-        !Number.isFinite(raw.seconds) || raw.seconds < 2 || raw.seconds > 12 ||
-        !Number.isInteger(raw.seconds * 10) ||
-        ![1, 1.5, 2, 2.5, 3].includes(raw.width) ||
-        typeof raw.reverse !== 'boolean' || !['animated', 'static', 'off'].includes(raw.mode)) {
+        !inRange(raw.seconds, ranges.seconds) || !inRange(raw.width, ranges.width) ||
+        typeof raw.reverse !== 'boolean' || !modes.some(([, value]) => value === raw.mode)) {
       throw new Error('流光设置无效，请恢复默认后重新保存。');
     }
     return { first: raw.first.toLowerCase(), second: raw.second.toLowerCase(),
       seconds: raw.seconds, width: raw.width, reverse: raw.reverse, mode: raw.mode };
+  }
+
+  // 首版稳定磁盘格式是 1.2 的六个字段。1.3 继续写同样的格式，旧窗口也能读取。
+  // 只在读文件时补齐早期缺失的方向和模式。将来新增格式在此迁移，未知格式禁止写回。
+  class UnsupportedPreferences extends Error {}
+  function readPreferences(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
+        Object.keys(raw).some(key => !Object.hasOwn(defaults, key))) {
+      throw new UnsupportedPreferences('请使用支持此格式的流光版本，原设置已保留。');
+    }
+    return validate({ reverse: defaults.reverse, mode: defaults.mode, ...raw });
   }
 
   function variables(raw) {
@@ -55,6 +78,9 @@ const GlowAppearance = (() => {
     const lines = Object.entries(variables(raw)).map(([key, value]) => key + ': ' + value + ';');
     return lines.length ? css + '\n:root { ' + lines.join(' ') + ' }\n' : css;
   }
-  return { defaults, palettes, validate, variables, stylesheet };
+  return {
+    defaults, palettes, ranges, modes, variableNames, validate, variables, stylesheet,
+    readPreferences, UnsupportedPreferences
+  };
 })();
 if (typeof module !== 'undefined') module.exports = GlowAppearance;

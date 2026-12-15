@@ -1,7 +1,7 @@
 'use strict';
 
 // 此函数在应用主文档的独立环境里运行。只创建自己的按钮、浮层和临时预览样式。
-module.exports = function mountToolbar(appearance) {
+module.exports = function mountToolbar(appearance, css, mountPanel) {
   if (window !== window.top || !location.href.startsWith('app://-/')) return null;
   const tag = 'data-composer-glow-tool';
   const previous = document.querySelector('[' + tag + ']');
@@ -11,204 +11,24 @@ module.exports = function mountToolbar(appearance) {
   host.className = 'pointer-events-auto flex shrink-0 items-center no-drag';
   const shadow = host.attachShadow({ mode: 'closed' });
   const style = new CSSStyleSheet();
-  style.replaceSync(`
-    :host {
-      all: initial; display: inline-flex; flex: 0 0 auto; align-items:center;
-      -webkit-app-region:no-drag; pointer-events:auto; color-scheme:inherit;
-      --ink:light-dark(#202124,#efeff1); --dim:light-dark(#62646b,#b8b8c0);
-      --base:light-dark(#fff,#242427); --track:light-dark(#f0f0f2,#343438);
-      --line:light-dark(#00000019,#ffffff1d); --accent:light-dark(#3856c8,#aebaff);
-      --warn:light-dark(#b31e31,#ff9da6);
-      font:13px/1.45 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif; color:var(--ink);
-    }
-    *,*::before,*::after { box-sizing:border-box; -webkit-app-region:no-drag }
-    [hidden]{display:none!important}
-    button,input { font:inherit; color:inherit; cursor:pointer; margin:0; min-width:0 }
-    button {
-      display:inline-flex; align-items:center; justify-content:center; font-size:13px;
-      border:none; border-radius:8px; background:transparent; padding:0 9px; min-height:29px;
-    }
-    button:hover:not(:disabled),.trigger[aria-expanded=true]{background:var(--line)}
-    :focus-visible{outline:2px solid var(--accent); outline-offset:2px}
-    :disabled{opacity:.45; cursor:default}
-    .trigger {width:28px;height:28px;min-height:28px;padding:0;border-radius:7px}
-    .trigger svg{display:block;width:18px;height:18px}
-    .panel {
-      position:fixed; inset:auto; width:min(338px,calc(100vw - 20px)); margin:0;
-      overflow:auto; overscroll-behavior:contain; scrollbar-width:thin;
-      background:var(--base); border:1px solid var(--line); border-radius:16px;
-      box-shadow:0 10px 34px #0002,0 3px 8px #0001;
-      font:inherit; color:var(--ink); padding:15px 16px; text-align:left;
-      white-space:normal; user-select:none; line-height:1.45;
-    }
-    .row,.picks,.bar,.chips {display:flex;align-items:center;gap:8px}
-    .row {justify-content:space-between}
-    .bar {gap:3px;margin:-3px -5px 12px 0}
-    .title{font-size:15px;font-weight:600;white-space:nowrap}
-    .note{flex:1;min-width:0;margin-left:5px;font-size:12px;color:var(--dim);overflow-wrap:anywhere}
-    .alert{font-size:12px;color:var(--warn);margin:-4px 0 12px;overflow-wrap:anywhere}
-    .alert:empty{display:none}
-    .bar button{flex:none;color:var(--dim);font-size:12px;padding:0 6px}
-    .bar button:hover:not(:disabled){color:var(--ink)}
-    .bar .icon{width:28px;min-height:28px;padding:0}
-    @media (max-width:330px){
-      .bar{flex-wrap:wrap}
-      .title{margin-right:auto}
-      .note:not(:empty){order:1;flex-basis:100%;margin-left:0}
-    }
-    .chips{padding:3px;gap:3px;background:var(--track);border-radius:10px}
-    .chips button {flex:1;font-size:12px;color:var(--dim);white-space:nowrap}
-    .chips button[aria-pressed=true] {color:var(--ink);font-weight:540;background:light-dark(#fff,#525258);box-shadow:0 1px 3px #0001}
-    .picks{justify-content:space-between;margin:16px 3px 13px;gap:6px}
-    .dot{height:25px;width:25px;min-height:25px;padding:0;border-radius:50%;background:linear-gradient(130deg,var(--a),var(--b));box-shadow:inset 0 0 0 1px #0001}
-    .dot[aria-pressed=true]{outline:1.5px solid var(--ink);outline-offset:2px}
-    .dot:hover:not(:disabled){background:linear-gradient(130deg,var(--a),var(--b));filter:saturate(1.2)}
-    .color{display:flex;align-items:center;justify-content:center;gap:8px;flex:1;min-width:0;
-      border:1px solid var(--line);border-radius:9px;cursor:pointer;padding:6px;font:12px ui-monospace,monospace}
-    .color:hover{background:var(--track)}
-    input[type=color] {padding:0;border:none;background:none;width:20px;height:20px}
-    input[type=color]::-webkit-color-swatch-wrapper{padding:0}
-    input[type=color]::-webkit-color-swatch{border-radius:5px;border:1px solid var(--line)}
-    .setting{display:grid; grid-template-columns:56px 1fr 48px;align-items:center;gap:7px;margin:12px 0}
-    .setting output{text-align:right;font-size:12px;font-variant-numeric:tabular-nums;color:var(--dim)}
-    input[type=range]{width:100%;accent-color:var(--accent);height:22px}
-    .direction{width:66%}
-  `);
+  style.replaceSync(css);
   shadow.adoptedStyleSheets = [style];
-  function element(parent, name, className, text) {
-    const item = document.createElement(name);
-    if (className) item.className = className;
-    if (text) item.textContent = text;
-    parent.append(item);
-    return item;
-  }
-  const div = (parent, cls, text) => element(parent, 'div', cls, text);
-  function button(parent, cls, title, action) {
-    const b = element(parent, 'button', cls, title);
-    b.type = 'button';
-    if (action) b.addEventListener('click', e => { if (e.isTrusted) action(); });
-    return b;
-  }
-  const label = (item, name) => item.setAttribute('aria-label', name);
-  const trigger = button(shadow, 'trigger');
-  label(trigger, '流光管理');
-  trigger.title = '流光管理';
-  trigger.setAttribute('aria-haspopup', 'dialog');
-  trigger.setAttribute('aria-expanded', 'false');
-  // 两段青紫圆弧和一颗星，尺寸与标题栏的分享图标相近。
-  function svg(parent, tagName, attrs) {
-    const item = document.createElementNS('http://www.w3.org/2000/svg', tagName);
-    for (const [key, val] of Object.entries(attrs)) item.setAttribute(key, val);
-    parent.append(item);
-    return item;
-  }
-  const mark = svg(trigger, 'svg', { viewBox:'0 0 20 20', fill:'none', 'aria-hidden':'true' });
-  const arc = { 'stroke-linecap':'round', 'stroke-width':'1.65' };
-  svg(mark, 'path', { ...arc, d:'M3.1 12.6A7.4 7.4 0 0 1 13.5 3.5', stroke:'light-dark(#1185a9,#67dffa)' });
-  svg(mark, 'path', { ...arc, d:'M16.9 7.4A7.4 7.4 0 0 1 6.5 16.5', stroke:'light-dark(#8351d0,#c59eff)' });
-  svg(mark, 'path', { d:'M10 5.5Q10.6 9.4 14.5 10Q10.6 10.6 10 14.5Q9.4 10.6 5.5 10Q9.4 9.4 10 5.5Z', fill:'currentColor' });
-
-  const panel = div(shadow, 'panel');
-  panel.popover = 'auto';
-  panel.setAttribute('role', 'dialog');
-  label(panel, '流光管理');
-  trigger.popoverTargetElement = panel;
-  const bar = div(panel, 'bar');
-  div(bar, 'title', '输入框流光');
-  const note = div(bar, 'note');
-  note.setAttribute('role', 'status');
-  const reset = button(bar, '', '恢复默认', () => edit(appearance.defaults));
-  const refresh = button(bar, 'icon', '', () => {
+  const { trigger, panel, note, alert, reset, refresh, renderInputs, updateRelease } =
+    mountPanel(shadow, appearance, { edit, flush, onRefresh });
+  function onRefresh() {
     alert.textContent = '';
     refreshQueued = true;
     flush();
-  });
-  refresh.title = '刷新状态';
-  label(refresh, refresh.title);
-  const icon = { width:16, height:16, viewBox:'0 0 20 20', fill:'none', 'aria-hidden':'true' };
-  svg(svg(refresh, 'svg', icon), 'path', {
-    ...arc, stroke:'currentColor', 'stroke-linejoin':'round',
-    d:'M17 7.5 15.2 5.4A7 7 0 1 0 16.8 12M17 3v4.5h-4.5'
-  });
-  const dismiss = button(bar, 'icon', '', () => panel.hidePopover());
-  svg(svg(dismiss, 'svg', icon), 'path', { ...arc, stroke:'currentColor', d:'M5 5l10 10M15 5L5 15' });
-  label(dismiss, '关闭流光管理');
-  const alert = div(panel, 'alert');
-  alert.setAttribute('role', 'alert');
-  const inputs = [];
-  const pressed = (b, on) => b.setAttribute('aria-pressed', String(on));
-  function choices(parent, title, options, field) {
-    const group = div(parent, 'chips');
-    group.setAttribute('role', 'group');
-    label(group, title);
-    for (const [text, value] of options) {
-      const b = button(group, '', text, () => edit({ [field]: value }));
-      inputs.push(() => {
-        pressed(b, draft[field] === value);
-        b.disabled = busy || (field === 'reverse' && draft.mode !== 'animated');
-      });
-    }
-    return group;
   }
-  choices(panel, '边框效果', [['流光','animated'],['静态','static'],['隐藏','off']], 'mode');
-  const picks = div(panel, 'picks');
-  for (const [name, first, second] of appearance.palettes) {
-    const swatch = button(picks, 'dot', '', () => edit({ first, second }));
-    swatch.title = name;
-    label(swatch, name);
-    swatch.style.setProperty('--a', first);
-    swatch.style.setProperty('--b', second);
-    inputs.push(() => {
-      pressed(swatch, draft.first === first && draft.second === second);
-      swatch.disabled = busy;
-    });
-  }
-  const colors = div(panel, 'row');
-  for (const [key, name] of [['first','第一束光'],['second','第二束光']]) {
-    const box = element(colors, 'label', 'color');
-    const color = element(box, 'input');
-    color.type = 'color';
-    label(color, name);
-    const code = element(box, 'span');
-    color.oninput = () => edit({ [key]: color.value }, true);
-    color.onchange = flush;
-    inputs.push(() => {
-      if (color.value !== draft[key]) color.value = draft[key];
-      color.disabled = busy;
-      code.textContent = draft[key].toUpperCase();
-    });
-  }
-  for (const [key, name, min, max, step, unit] of [
-    ['width','边框粗细',1,3,0.5,' px'], ['seconds','每圈用时',2,12,0.1,' 秒']
-  ]) {
-    const row = element(panel, 'label', 'setting');
-    element(row, 'span', '', name);
-    const input = element(row, 'input');
-    input.type = 'range';
-    Object.assign(input, { min, max, step });
-    const out = element(row, 'output');
-    input.oninput = () => edit({ [key]: input.valueAsNumber }, true);
-    input.onchange = flush;
-    inputs.push(() => {
-      if (input.valueAsNumber !== draft[key]) input.value = draft[key];
-      input.disabled = busy || draft.mode === 'off' || (key === 'seconds' && draft.mode === 'static');
-      out.textContent = draft[key] + unit;
-      input.setAttribute('aria-valuetext', out.textContent);
-    });
-  }
-  const direction = div(panel, 'row');
-  element(direction, 'span', '', '流动方向');
-  choices(direction, '方向', [['顺时针',false],['逆时针',true]], 'reverse').classList.add('direction');
 
   const preview = new CSSStyleSheet();
-  const keys = ['rail','a','b','tail-a','tail-b','width','period','delay','display','still','flip'];
   function clearPreview() {
     if (document.adoptedStyleSheets.includes(preview))
       document.adoptedStyleSheets = document.adoptedStyleSheets.filter(sheet => sheet !== preview);
   }
   function showDraft() {
     const vars = appearance.variables(draft);
-    const rules = keys.map(name => {
+    const rules = appearance.variableNames.map(name => {
       const key = '--cg-' + name;
       return key + ':' + (vars[key] || 'initial') + ' !important;';
     });
@@ -224,7 +44,7 @@ module.exports = function mountToolbar(appearance) {
   const isOpen = () => panel.matches(':popover-open');
   const differs = value => Object.keys(value).some(key => draft[key] !== value[key]);
   function render(message = '') {
-    for (const update of inputs) update();
+    renderInputs(draft, busy);
     reset.disabled = busy || !differs(appearance.defaults);
     refresh.disabled = busy || refreshQueued || pending?.kind === 'status';
     clearTimeout(noteTimer);
@@ -291,6 +111,7 @@ module.exports = function mountToolbar(appearance) {
         return;
       }
       trigger.disabled = false;
+      if (reply?.release) updateRelease(reply.release);
       let message = '';
       if (last?.kind === 'save') {
         // 写入期间仍可拖动。旧响应只更新已保存的基准，不回写较新的控件值。
@@ -449,4 +270,4 @@ module.exports = function mountToolbar(appearance) {
     host.remove();
   }
   return { next, dispose };
-}
+};

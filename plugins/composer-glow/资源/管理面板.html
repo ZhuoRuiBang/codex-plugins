@@ -6,6 +6,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'">
   <title>流光管理</title>
   <link rel="stylesheet" href="composer-glow.css">
+  <link rel="stylesheet" href="flow.css">
   <script src="appearance.js"></script>
   <style>
     :root { color-scheme: light dark }
@@ -399,11 +400,7 @@
     </div>
     <div>
       <div class="row-title" id="mode-label">边框效果</div>
-      <div class="choice" id="mode" role="group" aria-labelledby="mode-label">
-        <button type="button" data-value="animated">流光</button>
-        <button type="button" data-value="static">静态</button>
-        <button type="button" data-value="off">隐藏</button>
-      </div>
+      <div class="choice" id="mode" role="group" aria-labelledby="mode-label"></div>
     </div>
     <div>
       <div class="row-title">自选颜色</div>
@@ -421,11 +418,11 @@
     </div>
     <div>
       <label class="row-title" for="width">边框粗细 <output for="width"></output></label>
-      <input type="range" id="width" min="1" max="3" step="0.5" value="1">
+      <input type="range" id="width">
     </div>
     <div>
       <label class="row-title" for="seconds">每圈用时 <output for="seconds"></output></label>
-      <input type="range" id="seconds" min="2" max="12" step="0.1" value="5.6">
+      <input type="range" id="seconds">
       <p class="reduce">当前设备设置只显示静态边框。</p>
     </div>
   </fieldset>
@@ -553,14 +550,17 @@
   theme();
   update();
 
-  const { defaults, palettes, validate, variables } = GlowAppearance;
+  const { defaults, palettes, ranges, modes, validate, variables } = GlowAppearance;
+  for (const [key, range] of Object.entries(ranges)) {
+    Object.assign(get("#" + key), range, { value: defaults[key] });
+  }
   const controls = get(".preferences");
   const hint = get(".footer .hint");
   const retry = get("#retry");
   const local = location.protocol === "http:" && location.hostname === "127.0.0.1" &&
     /^\/[0-9a-f]{48}\/$/.test(location.pathname);
   const pageId = local ? crypto.randomUUID() : null;
-  let draft = defaults, busy = false, needsRepair = false;
+  let draft = defaults, busy = false, readError = null;
   let revision = 0, saveTimer = 0, saving = false, saveError = "";
   let service = null;
   const manager = get(".manager");
@@ -605,8 +605,8 @@
     get("#width").disabled = draft.mode === "off";
     get("#seconds").disabled = !moving;
     get(".motion").hidden = !moving;
-    get("#restore").disabled = busy || (!needsRepair && !differs(defaults));
-    controls.disabled = busy || needsRepair;
+    get("#restore").disabled = busy || (readError ? readError.status !== 422 : !differs(defaults));
+    controls.disabled = busy || !!readError;
     retry.hidden = !saveError || !service?.installed;
     retry.disabled = busy;
     get("#refresh").disabled = busy || saving;
@@ -615,11 +615,11 @@
   function edit(changes, continuous = false) {
     if (busy) return;
     const next = validate({ ...draft, ...changes });
-    if (!differs(next) && !needsRepair && !saveError) return;
+    if (!differs(next) && !readError && !saveError) return;
     draft = next;
     if (root.hasAttribute("data-paused")) pausePreview(false);
     if (service?.installed) {
-      needsRepair = false;
+      readError = null;
       saveError = "";
       saving = true;
       revision++;
@@ -668,9 +668,14 @@
     if (input instanceof HTMLInputElement)
       edit({ [input.id]: input.type === "range" ? input.valueAsNumber : input.value }, true);
   });
-  get("#mode").querySelectorAll("button").forEach(button => {
-    button.onclick = () => edit({ mode: button.dataset.value });
-  });
+  for (const [label, mode] of modes) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.dataset.value = mode;
+    button.onclick = () => edit({ mode });
+    get("#mode").append(button);
+  }
   get("#direction").querySelectorAll("button").forEach(button => {
     button.onclick = () => edit({ reverse: button.dataset.value === "reverse" });
   });
@@ -701,7 +706,9 @@
     } catch {
       throw new Error("连接已断开，请从插件的 composer-glow 目录运行「./流光管理.command panel」。");
     }
-    if (!response.ok) throw new Error(result.error || "操作未完成，请刷新状态。");
+    if (!response.ok) {
+      throw Object.assign(new Error(result.error || "操作未完成，请刷新状态。"), { status: response.status });
+    }
     return result;
   }
   async function run(task) {
@@ -728,15 +735,16 @@
     toggle.dataset.action = service?.enabled ? "disable" : "enable";
     toggle.textContent = service?.managed ? (service.enabled ? "暂停自动加载" : "恢复自动加载") :
       service?.enabled ? "关闭常驻" : service?.installed ? "开启常驻" : "安装并开启";
-    needsRepair = false;
+    readError = null;
     if (!service?.installed || saveError) return preferenceHint();
     message("正在读取本机设置…");
     try {
       draft = validate(await request("settings"));
       preferenceHint();
     } catch (error) {
-      needsRepair = true;
-      message(error.message + " 请刷新重试，或点「恢复默认」替换原设置。", true);
+      readError = error;
+      const hint = error.status === 422 ? " 请刷新重试，或点「恢复默认」替换损坏的设置。" : "";
+      message(error.message + hint, true);
     }
   }
   async function manage(action) {

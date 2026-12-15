@@ -24,9 +24,11 @@ case ${1:-} in
     cd -- "$plugin"
     run_node ./server.cjs ;;
   ''|install|enable)
+    action=plugin-sync
+    if [[ ${1:-} == enable ]]; then action=plugin-enable; fi
     # 从安装缓存运行时仅启用辅助程序，绝不递归安装插件。
     if [[ "$plugin" == "$HOME/.codex/plugins/cache/glow-local/composer-glow"/<->.<->.<-> ]]; then
-      exec /bin/zsh -f ./resident.zsh plugin-enable
+      exec /bin/zsh -f ./resident.zsh "$action"
     fi
     # 只有尚未导入市场的本地安装包需要自己注册来源。
     root=${plugin:h:h}
@@ -55,7 +57,7 @@ case ${1:-} in
       [[ -f "$installed/$file" && ! -L "$installed/$file" && -O "$installed/$file" ]] &&
         cmp -s "$installed/$file" "$plugin/$file" || fail '已安装版本和安装包不一致。'
     done
-    /bin/zsh -f "$installed/流光管理.command" enable
+    /bin/zsh -f "$installed/流光管理.command" "${1:-install}"
     print '输入框流光已安装。首次安装后请保存工作，按 ⌘Q 再点一次官方图标。'
     exit 0 ;;
   disable|status|uninstall) exec /bin/zsh -f ./resident.zsh "$1" ;;
@@ -63,7 +65,8 @@ case ${1:-} in
   --help)
     print 'Codex 自动运行插件内置的流光管理。首次从本地文件夹安装也可以双击此文件。'
     print '  status      查看常驻状态'
-    print '  install     安装或更新插件并自动启用流光'
+    print '  install     安装或更新插件，保留已有暂停状态'
+    print '  enable      恢复自动加载'
     print '  panel       打开备用面板'
     print '  disable     暂停自动加载，保留配色和插件卸载检查'
     print '  start       手动启动流光'
@@ -74,7 +77,7 @@ case ${1:-} in
   --no-open) ;;
   *) fail '操作无效，请使用「流光管理.command --help」查看可用操作。' ;;
 esac
-for file in settings.cjs controls.cjs appearance.js 管理面板.html composer-glow.css resident.zsh; do
+for file in settings.cjs controls.cjs preferences.cjs appearance.js 管理面板.html effects.cjs composer-glow.css flow.css resident.zsh; do
   [[ -f "$file" && -r "$file" && -s "$file" && ! -L "$file" ]] || fail "缺少可用的 $file，请保留完整的流光安装包。"
 done
 run_node ./settings.cjs "$@"

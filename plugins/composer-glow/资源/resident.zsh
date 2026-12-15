@@ -6,13 +6,19 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 fail() { print -ru2 -- "$1"; exit 1; }
 [[ $EUID == $UID && $UID != 0 ]] || fail '请使用当前 Mac 登录用户，无需 sudo。'
 action=${1:-}
-[[ $action == (enable|plugin-enable|plugin-cleanup|disable|status|panel-status|uninstall) ]] || fail '请通过「流光管理」操作。'
+[[ $action == (enable|plugin-enable|plugin-sync|plugin-cleanup|disable|status|panel-status|uninstall) ]] || fail '请通过「流光管理」操作。'
+# 首次加载新版工具时同步运行文件。只有用户主动恢复才撤销已有暂停。
+sync_only=0
+if [[ $action == plugin-sync ]]; then
+  sync_only=1
+  action=plugin-enable
+fi
 src=${0:A:h}
 # 备用面板也走同一个安装入口，避免卸载后又生成脱离插件的副本。
 if [[ $action == enable && "$src" == */plugins/composer-glow/资源 ]]; then
   installer="${src:h}/流光管理.command"
   [[ -f "$installer" && -O "$installer" && ! -L "$installer" ]] || fail '请保留完整的流光安装包。'
-  exec /bin/zsh -f "$installer" install
+  exec /bin/zsh -f "$installer" enable
 fi
 if [[ $action == uninstall ]]; then
   # 升级前打开的旧浮层也不能再通过运行目录触发卸载。
@@ -43,7 +49,10 @@ binding="$base/.plugin-owner"
 paused="$base/.plugin-paused"
 plugin_version=''
 plist="$agents/$label.plist"
-runtime=(watch.js launch.zsh glow.cjs composer-glow.css appearance.js controls.cjs toolbar.js resident.zsh)
+runtime=(watch.js launch.zsh glow.cjs resident.zsh
+         appearance.js preferences.cjs controls.cjs release.cjs
+         effects.cjs composer-glow.css flow.css
+         toolbar.js toolbar.css panel.js)
 legacy="$base/启动流光.command"
 managed_files=("${legacy:t}" ready.pid 状态.txt 外观.json .plugin-paused .plugin-owner "${runtime[@]}")
 ready="$base/ready.pid"
@@ -94,6 +103,7 @@ plugin_state() {
     [[ -x "$cli" ]] && break
   done
   [[ -x "$cli" ]] || fail '无法核对 Codex 插件状态，已保留文件。'
+  client=$name
   export CODEX_HOME="$HOME/.codex"
   result=$("$cli" plugin list --marketplace glow-local --json) || fail '插件列表暂时不可用。'
   plugin_info=$(print -r -- "$result" | /usr/bin/jq -er --arg id "$plugin_id" '
@@ -272,6 +282,10 @@ fi
 for file in "${runtime[@]}"; do
   owned_file "$src/$file" && [[ -s "$src/$file" ]] || fail "缺少可用的 $file，请保留完整目录。"
 done
+if [[ $action == plugin-enable ]]; then
+  # 在停止原监听器之前检查新包。预检不会打开或重启客户端。
+  /bin/zsh -f "$src/launch.zsh" --prepare "$client" || fail '新版运行文件未通过预检，已保留原有配置。'
+fi
 if [[ "$src" == "$base" && ! -x "$base/launch.zsh" ]]; then
   fail '启动文件不可执行，请从原安装包打开「流光管理」更新常驻。'
 fi
@@ -364,7 +378,7 @@ for target in "${targets[@]}"; do
   fi
 done
 if (( loaded && ! ${#updates} )) && pid=$(ready_pid); then
-  if owned_file "$paused"; then unlink "$paused"; fi
+  if (( ! sync_only )) && owned_file "$paused"; then unlink "$paused"; fi
   retire_legacy_launcher
   print "流光常驻已开启，监听进程 PID $pid。"
   exit 0
@@ -374,7 +388,7 @@ if (( loaded )); then
 fi
 mkdir -p "$base"
 # 备份后再替换，状态和 PID 必须由本次启动的进程重新写入。
-for target in "${updates[@]}" "$ready" "$stateFile"; do
+for target in "$ready" "$stateFile" "${updates[@]}"; do
   if [[ -f "$target" ]]; then cp -p "$target" "$stage/old/${target:t}"; fi
   changed+=("$target")
   if [[ "$target" == "$ready" || "$target" == "$stateFile" ]]; then
@@ -389,7 +403,7 @@ for (( i = 0; i < 32; ++i )); do
   if pid=$(ready_pid); then
     sleep 1
     if [[ "$(ready_pid)" == "$pid" ]]; then
-      if owned_file "$paused"; then unlink "$paused"; fi
+      if (( ! sync_only )) && owned_file "$paused"; then unlink "$paused"; fi
       retire_legacy_launcher
       print "已开启流光常驻，监听进程 PID $pid。以后登录 Mac 时会自动恢复监听。"
       exit 0

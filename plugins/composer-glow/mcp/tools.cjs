@@ -1,0 +1,101 @@
+'use strict';
+
+const { defaults, palettes, ranges, modes, validate } = require('../资源/appearance.js');
+const controls = require('../资源/controls.cjs');
+const { helperVersion } = require('../资源/release.cjs');
+const { version } = require('../plugin.json');
+
+function rangeSchema({ min, max, step }, description) {
+  return { type:'number', minimum:min, maximum:max, multipleOf:step, description };
+}
+
+const colors = new Map(palettes.map(([title, first, second]) =>
+  [title.split(' · ')[0], { first, second }]));
+const hex = { type:'string', pattern:'^#[0-9a-fA-F]{6}$' };
+const options = {
+  preset: { type:'string', enum:[...colors.keys()], description:'只替换两束光的颜色。' },
+  first: { ...hex, description:'第一束光的颜色。' },
+  second: { ...hex, description:'第二束光的颜色。' },
+  seconds: rangeSchema(ranges.seconds, '每圈秒数，数值越大转得越慢。'),
+  width: rangeSchema(ranges.width, '边框粗细，单位 px。'),
+  reverse: { type:'boolean', description:'逆时针为 true，顺时针为 false。' },
+  mode: { type:'string', enum:modes.map(([, value]) => value), description:'流光、静态描边或隐藏。' },
+  reset: { type:'boolean', enum:[true], description:'单独使用，恢复全部默认外观。' }
+};
+const schema = properties => ({ type:'object', properties, additionalProperties:false });
+const changes = { readOnlyHint:false, destructiveHint:false, idempotentHint:true, openWorldHint:false };
+const tools = [
+  {
+    name:'glow_status', title:'查看流光状态',
+    description:'读取这台 Mac 上 Codex 输入框流光的设置、自动加载状态和可选配色。',
+    inputSchema:schema({}), annotations:{ readOnlyHint:true, openWorldHint:false }
+  },
+  {
+    name:'set_glow', title:'调整输入框流光',
+    description:'保存用户指定的流光外观，保留未指定的选项。仅用于本机 Codex 输入框。预设和自选颜色互斥。',
+    inputSchema:{ ...schema(options), minProperties:1 }, annotations:changes
+  },
+  {
+    name:'enable_glow', title:'恢复本机流光',
+    description:'用于修复或更新已安装的辅助程序和登录项。从官方图标启动时可能自动重开一次。保留已有配色，不关闭当前窗口。',
+    inputSchema:schema({ update:{ type:'boolean', description:'仅在要求同步已安装的辅助程序时传 true，保留暂停状态。' } }),
+    annotations:{ ...changes, destructiveHint:true }
+  }
+];
+
+function patchAppearance(args) {
+  const keys = Object.keys(args);
+  if (!keys.length) throw new Error('请指定要调整的外观。');
+  if (Object.hasOwn(args, 'reset')) {
+    if (keys.length !== 1 || args.reset !== true) throw new Error('请单独使用恢复默认。');
+    return defaults;
+  }
+  const { preset, ...overrides } = args;
+  if (preset !== undefined && (!colors.has(preset) || 'first' in args || 'second' in args))
+    throw new Error('请选择一种预设，或单独指定颜色。');
+  return validate({ ...controls.readAppearance(), ...colors.get(preset), ...overrides });
+}
+
+function describe(settings) {
+  const palette = [...colors].find(([, pair]) =>
+    pair.first === settings.first && pair.second === settings.second);
+  return { ...settings, preset:palette?.[0] || '自定义' };
+}
+
+async function callTool(tool, args, installedCopy) {
+  if (!args || typeof args !== 'object' || Array.isArray(args) ||
+      Object.keys(args).some(key => !Object.hasOwn(tool.inputSchema.properties, key))) {
+    throw new Error('流光操作参数无效。');
+  }
+  if (process.platform !== 'darwin') throw new Error('输入框流光仅支持 macOS 桌面版。');
+  if (tool.name === 'set_glow') {
+    const next = patchAppearance(args);
+    const fields = args.reset ? Object.keys(defaults) : Object.keys(args).flatMap(key =>
+      key === 'preset' ? ['first', 'second'] : [key]);
+    const saved = controls.saveAppearance(next, fields);
+    return { saved:true, appearance:describe(saved) };
+  }
+  const state = await controls.manage(null);
+  if (tool.name === 'glow_status') {
+    return {
+      pluginVersion:version, helperVersion:state.managed ? helperVersion() : null,
+      installed:state.installed, autoLoad:state.enabled, running:state.running,
+      appearance:state.installed ? describe(controls.readAppearance()) : null,
+      presets:[...colors.keys()]
+    };
+  }
+  if (tool.name !== 'enable_glow' || ('update' in args && typeof args.update !== 'boolean'))
+    throw new Error('不支持的流光操作。');
+  if (!installedCopy) throw new Error('请从本机已安装的输入框流光插件恢复。');
+  if (state.managed && state.running && helperVersion() === version && !args.update)
+    return { running:true, message:'已启用，无需重复安装。' };
+  if (args.update) await controls.syncForPlugin();
+  else await controls.enableForPlugin();
+  const after = await controls.manage(null);
+  if (args.update && after.managed && !after.enabled)
+    return { running:false, message:'辅助程序已同步，仍保留暂停状态。' };
+  if (!after.running) throw new Error('暂未确认启用成功，请刷新状态。');
+  return { running:true, message:'已启用。保存工作后按 ⌘Q 完全退出，再点一次官方图标打开。' };
+}
+
+module.exports = { tools, callTool };

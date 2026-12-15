@@ -1,0 +1,48 @@
+'use strict';
+
+// 分清三个版本：市场已安装的插件、完成切换的本机辅助程序、当前窗口加载的代码。
+// 市场更新由 Codex 负责。读取版本不连接网络，也不从缓存目录猜测最新版本。
+const fs = require('node:fs');
+const { homedir } = require('node:os');
+const { join } = require('node:path');
+
+const runtime = join(homedir(), 'Library/Application Support/ComposerGlowCSS');
+const binding = join(runtime, '.plugin-owner');
+
+function helperVersion() {
+  try {
+    const file = fs.lstatSync(binding);
+    if (!file.isFile() || file.uid !== process.getuid() || file.size > 128 || (file.mode & 0o022)) return null;
+    const match = /^composer-glow@glow-local (\d+\.\d+\.\d+)$/.exec(fs.readFileSync(binding, 'utf8').trim());
+    return match?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function watcherAlive() {
+  try {
+    const path = join(runtime, 'ready.pid');
+    const file = fs.lstatSync(path);
+    if (!file.isFile() || file.uid !== process.getuid() || file.size > 16) return false;
+    const pid = Number(fs.readFileSync(path, 'utf8').trim());
+    if (!Number.isSafeInteger(pid) || pid <= 1) return false;
+    process.kill(pid, 0); // 仅检查进程是否存在，不发送信号。
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// 在会话创建时固定当前版本。只有新监听器已就绪且未暂停时才提示重启。
+function sessionRelease() {
+  const current = __dirname === runtime ? helperVersion() : require('../plugin.json').version;
+  return running => {
+    const version = helperVersion();
+    const ready = version && current && version !== current &&
+      !fs.existsSync(join(runtime, '.plugin-paused')) && (running ?? watcherAlive());
+    return { current, ready: ready ? version : null };
+  };
+}
+
+module.exports = { helperVersion, sessionRelease };

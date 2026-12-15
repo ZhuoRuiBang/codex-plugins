@@ -6,12 +6,13 @@ const { join } = require('node:path');
 const { randomBytes } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { readAppearance, saveAppearance, manage } = require('./controls.cjs');
+const { layers } = require('./effects.cjs');
 
 // 备用管理页只提供这些固定资源。不把来自浏览器的路径传给文件系统。
 const prefix = '/' + randomBytes(24).toString('hex') + '/';
 const pages = new Map([
   [prefix, ['text/html', '管理面板.html']],
-  [prefix + 'composer-glow.css', ['text/css', 'composer-glow.css']],
+  ...layers.map(name => [prefix + name, ['text/css', name]]),
   [prefix + 'appearance.js', ['text/javascript', 'appearance.js']]
 ]);
 for (const [route, [type, name]] of pages) {

@@ -6,6 +6,9 @@ const { homedir } = require('node:os');
 const appearance = require('./appearance.js');
 const controls = require('./controls.cjs');
 const mountToolbar = require('./toolbar.js');
+const mountPanel = require('./panel.js');
+const { loadStylesheet } = require('./effects.cjs');
+const { sessionRelease } = require('./release.cjs');
 
 // 监听目录才能收到原子替换后的文件事件。只读取已安装的、有可信标记的配置。
 function observeAppearance(onChange, onRemoved) {
@@ -48,7 +51,7 @@ function observeAppearance(onChange, onRemoved) {
         return;
       }
       if (!installed()) return;
-      onChange(appearance.validate(JSON.parse(readOwned(file))));
+      onChange(appearance.readPreferences(JSON.parse(readOwned(file))));
     } catch {
       // 未保存时保留默认外观。遇到缺失或损坏的偏好，保留上次成功应用的样式。
     }
@@ -118,9 +121,17 @@ function runSession(name) {
     process.send(result, () => {});
   }
   if (!['ChatGPT', 'Codex'].includes(name)) return notify({ error: '请通过「流光管理」启动。' });
-  const original = fs.readFileSync(join(__dirname, 'composer-glow.css'), 'utf8');
+  const release = sessionRelease();
+  const original = loadStylesheet();
+  const toolbarCss = fs.readFileSync(join(__dirname, 'toolbar.css'), 'utf8');
   const settingsSource = fs.readFileSync(join(__dirname, 'appearance.js'), 'utf8');
-  if (!original.trim()) return notify({ error: '未找到流光样式。' });
+  // 保留此会话启动时的组件快照，避免更新时混用两个版本的浮层代码。
+  const toolbarSource = [
+    '(() => {', settingsSource,
+    'return (' + mountToolbar.toString() + ')(GlowAppearance, ' +
+      JSON.stringify(toolbarCss) + ', (' + mountPanel.toString() + '));',
+    '})()'
+  ].join('\n');
   const executable = '/Applications/' + name + '.app/Contents/MacOS/' + name;
   const app = spawn(executable, ['--remote-debugging-pipe'], {
     stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe']
@@ -217,9 +228,9 @@ function runSession(name) {
     switch (event?.kind) {
       case 'mounted':
         notify({ message: styled + '右上角流光入口已就绪。' });
-        return { settings: current };
+        return { settings: current, release: release() };
       case 'read':
-        return { settings: current };
+        return { settings: current, release: release() };
       case 'save': {
         const settings = controls.saveAppearance(event.settings, event.fields);
         await setAppearance(settings, sid);
@@ -228,8 +239,8 @@ function runSession(name) {
       case 'status': {
         // 详细诊断只留给安装工具，浮层只展示对下次打开的影响。
         const { installed, enabled, running } = await controls.manage(null);
-        if (!installed || !enabled) return { status: '下次打开时不会自动加载' };
-        return { status: running ? '运行正常' : '自动加载暂不可用' };
+        if (!installed || !enabled) return { status: '下次打开时不会自动加载', release: release(false) };
+        return { status: running ? '运行正常' : '自动加载暂不可用', release: release(running) };
       }
       default:
         throw new Error('未知的流光操作。');
@@ -256,7 +267,7 @@ function runSession(name) {
       if (!live()) return;
       const { result, exceptionDetails } = await request('Runtime.evaluate', {
         contextId: world.executionContextId,
-        expression: '(() => {\n' + settingsSource + '\nreturn (' + mountToolbar.toString() + ')(GlowAppearance);\n})()',
+        expression: toolbarSource,
         silent: true
       }, sid);
       if (!live() || exceptionDetails || !result?.objectId) throw new Error('浮层未初始化');
