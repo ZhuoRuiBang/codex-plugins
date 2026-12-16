@@ -4,7 +4,10 @@
 const fs = require('node:fs');
 const { join } = require('node:path');
 
-const layers = Object.freeze(['composer-glow.css', 'flow.css']);
+const layers = Object.freeze(['composer-glow.css', 'flow.css', 'charge.css']);
+const scripts = Object.freeze([
+  'appearance.js', 'flow.js', 'charge.js', 'flight.js', 'send.js', 'palettes.js', 'curve.js'
+]);
 function loadStylesheet() {
   return layers.map(name => {
     const path = join(__dirname, name);
@@ -14,4 +17,4 @@ function loadStylesheet() {
   }).join('\n');
 }
 
-module.exports = { layers, loadStylesheet };
+module.exports = { layers, scripts, loadStylesheet };

@@ -2,8 +2,19 @@
 
 // 路径只随尺寸改变。曲线按时间循环，浏览器在两次关键帧更新之间自行播放。
 function watchGlowFlow(appearance) {
-  const loops = new Map();
-  let speed = appearance.defaults.speed, distances = null;
+  const loops = new Map(), passes = new Set();
+  let speed = appearance.defaults.speed, distances = null, factor = 1;
+
+  // 与 flow.css 对应。运行时优先跟随输入框末端的追问按钮。
+  const available = ':not([hidden], [aria-hidden="true"], [data-composer-voice-start])';
+  const followUp = 'button:is(.size-token-button-composer, [data-composer-trailing-controls] button):is(' +
+    '[aria-label="排队"], [aria-label="加入佇列"], [aria-label="Queue" i],' +
+    '[aria-label="引导"], [aria-label="引導"], [aria-label="Steer" i])' + available;
+  const stopButton = 'button:is(.size-token-button-composer.bg-neutral-solid.text-neutral-solid,' +
+    '[aria-label="停止"], [aria-label="Stop" i], [aria-label="停止生成"], [aria-label="Stop generation" i])' + available;
+  function taskButton(surface) {
+    return surface.querySelector(followUp) || surface.querySelector(stopButton);
+  }
 
   // 曲线每段为 v0 + (v1 - v0) * (3u² - 2u³)。用其积分取每 0.1 秒的累计路程。
   function sample(points) {
@@ -19,39 +30,49 @@ function watchGlowFlow(appearance) {
     return result;
   }
 
-  function path(w, h, r) {
-    const top = w - 2 * r, side = h - 2 * r, arc = Math.PI * r / 2;
-    const half = top + side + 2 * arc, length = 2 * half;
-    // 从上边的左端出发。两束光相隔半周，200% 的背景图向反方向平移。
+  // 两条路径都从底边中点向左。输入框两束光相隔半周，气泡两束光左右镜像。
+  function path(w, h, r, loop = true) {
+    const run = w / 2 - r, arc = Math.PI * r / 2, half = 2*run + 2*arc + h - 2*r;
+    const lag = Math.min(52, half / 4, h * .65), length = loop ? 2*half : half + lag;
     function pair(distance) {
-      const d = distance % half;
+      const s = loop ? (distance + length) % length : Math.max(0, Math.min(half, distance));
+      const d = s > half ? s - half : s, u = Math.min(d, half - d);
       let x, y;
-      if (d <= top) {
-        x = r + d; y = 0;
-      } else if (d < top + arc) {
-        const angle = (d - top) / r;
-        x = w - r + r * Math.sin(angle); y = r - r * Math.cos(angle);
-      } else if (d <= top + arc + side) {
-        x = w; y = r + d - top - arc;
+      if (u <= run) {
+        x = w / 2 - u; y = h;
+      } else if (u < run + arc) {
+        const angle = (u - run) / r;
+        x = r - r * Math.sin(angle); y = h - r + r * Math.cos(angle);
       } else {
-        const angle = (half - d) / r;
-        x = w - r + r * Math.sin(angle); y = h - r + r * Math.cos(angle);
+        x = 0; y = h - r - (u - run - arc);
       }
+      if (d > half / 2) y = h - y;
       const a = (x - w) + 'px ' + (y - h) + 'px';
-      const b = -x + 'px ' + -y + 'px';
-      return distance < half ? a + ',' + b : b + ',' + a;
+      const b = -x + 'px ' + (loop ? -y : y - h) + 'px';
+      return s > half ? b + ',' + a : a + ',' + b;
     }
     // 光尾也要在转角处取样，避免从斜线切过圆角。每段直线只需首尾两帧。
-    const lag = Math.min(52, half / 4);
     const stops = new Set([0, length]);
-    for (const start of [top, top + arc + side]) {
-      for (let i = 0; i <= 4; i++) {
-        const d = start + arc * i / 4;
-        for (const offset of [0, lag, half, half + lag]) stops.add((d + offset) % length);
+    for (const shift of loop ? [0, lag, half, half + lag] : [0, lag]) {
+      const mark = d => stops.add(loop ? (d + shift) % length : d + shift);
+      mark(0);
+      mark(half);
+      for (let i = 0; i <= 6; i++) {
+        const d = run + arc * i / 6;
+        mark(d);
+        mark(half - d);
       }
     }
-    const position = d => pair(d % length) + ',' + pair((d + length - lag) % length) + ',0 0';
-    return { w, h, r, length, stops, position, split:(top + arc) / length };
+    // 输入框多一层静态底色，始终固定在原位。
+    const position = d => pair(d) + ',' + pair(d - lag) + (loop ? ',0 0' : '');
+    if (loop) return { w, h, r, length, stops, position, split:(run + arc / 2) / length };
+    const keys = [...stops].sort((a, b) => a - b).map(d => ({
+      offset:d / length, backgroundPosition:position(d), opacity:Math.min(1, (length - d) / lag)
+    }));
+    // 单侧路程很短时，给分流和汇合多留一点时间。长气泡保持原速。
+    const compact = Math.max(0, Math.min(1, (230 - half) / 130));
+    const travel = Math.max(440, 1000 * length / 840) / .65;
+    return { keys, duration:(travel + 260 * compact) * factor };
   }
 
   function frames(loop, iteration) {
@@ -81,18 +102,30 @@ function watchGlowFlow(appearance) {
   function update(loop, route) {
     const { animation, route:old, samples } = loop;
     const timing = animation.effect.getComputedTiming();
-    let progress = 0.17, phase = timing.progress || 0;
+    let progress = .5, phase = timing.progress || 0;
     if (old) {
       const d = loop.origin + timing.currentIteration * samples.at(-1) + distanceAt(samples, phase);
       const p = (d % old.length) / old.length;
       // 尺寸改变时保留所在边的相对位置，曲线本身的时间不随宽高缩放。
-      const base = p >= 0.5 ? 0.5 : 0, t = p - base;
-      progress = base + (t < old.split ? t * route.split / old.split :
-        route.split + (t - old.split) * (0.5 - route.split) / (0.5 - old.split));
+      const base = p >= .5 ? .5 : 0, t = p - base, u = Math.min(t, .5 - t);
+      const v = u < old.split ? u * route.split / old.split :
+        route.split + (u - old.split) * (.25 - route.split) / (.25 - old.split);
+      progress = base + (t > .25 ? .5 - v : v);
+    } else {
+      // 与发射路径衔接，第一束从按钮正上方开始，另一束在对侧。
+      const el = animation.effect.target;
+      const surface = el.closest('[data-composer-surface-variant]') || el;
+      const button = taskButton(surface) || surface.querySelector('button[data-cg-send]');
+      if (button) {
+        const rect = button.getBoundingClientRect();
+        let x = rect.left + rect.width / 2 - el.getBoundingClientRect().left;
+        if (getComputedStyle(el).getPropertyValue('--cg-flip').trim() === 'scaleX(-1)') x = route.w - x;
+        progress = (route.length / 2 + x - route.w / 2) / route.length;
+      }
     }
     if (!distances) phase = progress;
     else if (!old || samples.length === 2) phase = 0;
-    const duration = distances ? 4000 : 1000 * route.length / (Array.isArray(speed) ? speed[0][1] : speed);
+    const duration = factor * (distances ? 4000 : 1000 * route.length / (Array.isArray(speed) ? speed[0][1] : speed));
     loop.route = route;
     loop.samples = distances || [0, route.length];
     const offset = progress * route.length - distanceAt(loop.samples, phase);
@@ -101,16 +134,84 @@ function watchGlowFlow(appearance) {
     frames(loop, 0);
     animation.currentTime = phase * duration;
   }
+  function radiusFor(radius, w, h) {
+    const unit = radius.endsWith('%') ? Math.min(w, h) / 100 : 1;
+    return Math.min(w / 2, h / 2, parseFloat(radius) * unit || 0);
+  }
   function fit(el) {
     const loop = loops.get(el);
     const w = el.clientWidth, h = el.clientHeight;
     if (!loop || !w || !h) return;
     const radius = getComputedStyle(el, '::after').borderTopLeftRadius;
-    const unit = radius.endsWith('%') ? Math.min(w, h) / 100 : 1;
-    const r = Math.min(w / 2, h / 2, parseFloat(radius) * unit || 0);
+    const r = radiusFor(radius, w, h);
     const old = loop.route;
     if (old && old.w === w && old.h === h && old.r === r) return;
     update(loop, path(w, h, r));
+  }
+  function retime(animation, duration) {
+    const time = animation.currentTime, previous = animation.effect.getComputedTiming().duration;
+    if (duration === previous) return;
+    animation.effect.updateTiming({ duration });
+    if (time !== null) animation.currentTime = time * duration / previous;
+  }
+  // 气泡由宿主管理。在独立图层上描一次边，滚动时跟随，汇合后立即移除。
+  function stopPasses() {
+    for (const entry of passes) entry.stop();
+  }
+  function pass(getBubble, colors) {
+    const entry = { stop };
+    const light = document.createElement('div');
+    light.className = 'cg-message-pass';
+    light.setAttribute('aria-hidden', 'true');
+    const style = light.style;
+    // 独立图层在输入框外，默认色也要覆盖已保存的根节点配色。
+    style.setProperty('--cg-ice', colors.first);
+    style.setProperty('--cg-lilac', colors.second);
+    style.setProperty('--cg-center', colors.center || '#fff');
+    style.setProperty('--cg-width', colors.width + 'px');
+    let animation, frame, w, h, previous;
+    function stop() {
+      if (!passes.delete(entry)) return;
+      cancelAnimationFrame(frame);
+      animation?.cancel();
+      light.remove();
+    }
+    function follow() {
+      const target = getBubble();
+      if (!target) return stop();
+      const rect = target.getBoundingClientRect();
+      if (!rect.width || !rect.height || rect.bottom < 0 || rect.top >= innerHeight ||
+          target.closest('[data-codex-inactive-chat-pane], [inert], [aria-hidden="true"]')) return stop();
+      // 入场时仅做跟随缩放，气泡真正换行或改变大小时再计算圆角路径。
+      const width = target.offsetWidth, height = target.offsetHeight;
+      if (!width || !height) return stop();
+      if (width !== w || height !== h) {
+        w = width; h = height;
+        previous = null;
+        const r = radiusFor(getComputedStyle(target).borderTopLeftRadius, w, h);
+        Object.assign(style, { width:w+'px', height:h+'px', borderRadius:r+'px' });
+        // 窄气泡的两束光要能看清分开、转弯和汇合。
+        style.setProperty('--cg-reach', Math.max(20, Math.min(38, w * .34)) + 'px');
+        const { keys, duration } = path(w, h, r, false);
+        if (animation) {
+          animation.effect.setKeyframes(keys);
+          retime(animation, duration);
+        } else {
+          document.body.append(light);
+          animation = light.animate(keys, { duration, easing:'linear' });
+          entry.animation = animation;
+          animation.onfinish = stop;
+        }
+      }
+      if (previous?.left !== rect.left || previous.top !== rect.top ||
+          previous.width !== rect.width || previous.height !== rect.height) {
+        style.transform = 'translate('+rect.left+'px,'+rect.top+'px) scale('+rect.width/w+','+rect.height/h+')';
+        previous = rect;
+      }
+      frame = requestAnimationFrame(follow);
+    }
+    passes.add(entry);
+    follow();
   }
   function repeat(event) {
     if (!distances || event.animationName !== 'cg-border-loop' || event.pseudoElement !== '::after') return;
@@ -129,6 +230,7 @@ function watchGlowFlow(appearance) {
     // 快速切换模式时旧动画的 cancel 可能还没到，重新观察以取得新动画的首帧。
     if (loops.has(el)) observer.unobserve(el);
     loops.set(el, { animation });
+    fit(el);
     observer.observe(el, { box:'border-box' });
     animation.addEventListener('cancel', () => {
       if (loops.get(el)?.animation !== animation) return;
@@ -143,6 +245,17 @@ function watchGlowFlow(appearance) {
   document.addEventListener('animationstart', start, true);
   for (const animation of document.getAnimations()) track(animation);
   return {
+    pass, stopPasses, taskButton, isFollowUp:button => button.matches(followUp),
+    // 慢放只改变播放时间，切换时保留光点所在的位置和曲线当前的周期。
+    setFactor(value = 1) {
+      const next = value === 2 ? 2 : 1;
+      if (next === factor) return;
+      const ratio = next / factor;
+      factor = next;
+      const scale = animation => retime(animation, animation.effect.getComputedTiming().duration * ratio);
+      for (const loop of loops.values()) if (loop.route) scale(loop.animation);
+      for (const entry of passes) scale(entry.animation);
+    },
     setSpeed(value) {
       if (appearance.sameSpeed(value, speed)) return;
       speed = value;
@@ -153,6 +266,7 @@ function watchGlowFlow(appearance) {
       for (const loop of loops.values()) if (loop.route) update(loop, loop.route);
     },
     dispose() {
+      stopPasses();
       document.removeEventListener('animationstart', start, true);
       document.removeEventListener('animationiteration', repeat, true);
       observer.disconnect();

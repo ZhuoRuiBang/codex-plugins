@@ -31,7 +31,7 @@ plugin_version=''
 plist="$agents/$label.plist"
 runtime=(watch.js launch.zsh glow.cjs resident.zsh
          appearance.js preferences.cjs controls.cjs release.cjs
-         effects.cjs composer-glow.css flow.css flow.js
+         effects.cjs composer-glow.css flow.css flow.js charge.css charge.js flight.js send.js
          toolbar.js toolbar.css panel.js palettes.js palettes.css curve.js curve.css)
 legacy="$base/启动流光.command"
 managed_files=("${legacy:t}" ready.pid 状态.txt 外观.json 自定义配色.json .plugin-paused .plugin-owner "${runtime[@]}")

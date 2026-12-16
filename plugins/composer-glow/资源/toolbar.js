@@ -1,6 +1,6 @@
 'use strict';
 
-// 此函数在应用主文档的独立环境里运行。只创建自己的按钮、浮层和临时预览样式。
+// 在应用主文档的独立环境里运行。按钮、浮层和动效随会话一并清理。
 module.exports = function mountToolbar(appearance, css, mountPanel) {
   if (window !== window.top || !location.href.startsWith('app://-/')) return null;
   const tag = 'data-composer-glow-tool';
@@ -23,6 +23,7 @@ module.exports = function mountToolbar(appearance, css, mountPanel) {
 
   const preview = new CSSStyleSheet();
   const flow = watchGlowFlow(appearance);
+  const sending = watchGlowSend(appearance, flow);
   function setSpeed(speed) {
     saved = { ...saved, speed };
     // 其他窗口或对话刚改过速度。优先保留本窗口正在拖动、等待保存的点。
@@ -48,6 +49,7 @@ module.exports = function mountToolbar(appearance, css, mountPanel) {
     flow.setSpeed(saved.speed);
     if (document.adoptedStyleSheets.includes(preview))
       document.adoptedStyleSheets = document.adoptedStyleSheets.filter(sheet => sheet !== preview);
+    if (!stopped) sending.refresh();
   }
   function showDraft() {
     flow.setSpeed(draft.speed);
@@ -59,6 +61,7 @@ module.exports = function mountToolbar(appearance, css, mountPanel) {
     preview.replaceSync('[data-composer-surface-variant]{' + rules.join('') + '}');
     if (!document.adoptedStyleSheets.includes(preview))
       document.adoptedStyleSheets = [...document.adoptedStyleSheets, preview];
+    sending.refresh();
   }
 
   let saved = appearance.defaults, draft = saved;
@@ -294,6 +297,7 @@ module.exports = function mountToolbar(appearance, css, mountPanel) {
   function dispose() {
     if (stopped) return;
     stopped = true;
+    sending.dispose();
     flow.dispose();
     observer.disconnect();
     resize.disconnect();

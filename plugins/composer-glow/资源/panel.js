@@ -73,7 +73,10 @@ module.exports = function mountPanel(shadow, appearance, { edit, flush, onRefres
     }
     return group;
   }
-  choices(panel, '边框效果', appearance.modes, 'mode');
+  const modes = choices(panel, '边框效果', appearance.modes, 'mode');
+  const hint = div(panel, 'mode-hint', '「流光」含输入和发送动效，边框仅在任务中流动。');
+  hint.id = 'mode-hint';
+  modes.setAttribute('aria-describedby', hint.id);
   const picker = mountPalettes(div(panel, 'cg-palettes'), appearance, { edit, flush, preview, change });
   inputs.push(picker.update);
   const row = element(panel, 'label', 'setting');

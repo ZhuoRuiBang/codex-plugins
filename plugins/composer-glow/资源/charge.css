@@ -1,0 +1,39 @@
+/* 颜色从输入框继承，切换配色或临时预览时无需重建光点。 */
+.cg-charge { display:none }
+@media screen and (forced-colors:none) and (prefers-reduced-motion:no-preference) and (update:fast) {
+  :root:not([data-reduced-motion="true"]) .cg-charge {
+    --start:var(--cg-ice,var(--cg-a,#59eaff));
+    --end:var(--cg-lilac,var(--cg-b,#d0a1ff));
+    --middle:var(--cg-beam,color-mix(in srgb,var(--start),var(--end)));
+    display:var(--cg-still,block);
+    position:absolute; inset:0; z-index:10;
+    border-radius:inherit; overflow:hidden; contain:strict;
+    pointer-events:none; user-select:none;
+  }
+  .cg-charge::before {
+    content:""; position:absolute; left:var(--cg-cx); top:var(--cg-cy);
+    width:calc(2 * var(--cg-radius)); aspect-ratio:1; box-sizing:border-box;
+    transform:translate(-50%,-50%) var(--cg-flip,scaleX(1));
+    border-radius:50%; padding:1px; opacity:0;
+    background:linear-gradient(45deg,var(--start) 13%,var(--middle) 49%,var(--end) 86%);
+    mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);
+    mask-composite:exclude;
+  }
+  .cg-charge[data-charged]::before { opacity:1; transition:opacity 110ms ease-out }
+  .cg-charge > div {
+    position:absolute; left:calc(var(--cg-cx) - 96px); top:calc(var(--cg-cy) - 76px);
+    width:134px; height:114px; overflow:hidden; border-bottom-right-radius:21px;
+    mask-image:radial-gradient(circle at 96px 76px,transparent calc(var(--cg-radius) - 1px),#000 var(--cg-radius));
+  }
+  .cg-charge > div > span {
+    position:absolute; left:0; top:0; height:2px; opacity:0; border-radius:100%;
+    offset-anchor:100% 50%; transform-origin:100% 50%; color:var(--middle);
+    background:linear-gradient(90deg,transparent,currentColor 73%,var(--cg-center,#fff));
+  }
+  .cg-charge > div > span:nth-child(3n+1) { color:var(--end) }
+  .cg-charge > div > span:nth-child(3n+2) { color:var(--start) }
+  .cg-charge > div > span::after {
+    content:""; position:absolute; right:-1px; top:-.5px;
+    width:3px; height:3px; border-radius:50%; background:var(--cg-center,#fff);
+  }
+}

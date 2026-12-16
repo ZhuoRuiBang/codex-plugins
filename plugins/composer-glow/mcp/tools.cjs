@@ -14,7 +14,7 @@ const colors = new Map(palettes.map(([title, first, second]) =>
 const hex = { type:'string', pattern:'^#[0-9a-fA-F]{6}$' };
 const options = {
   preset: { type:'string', minLength:1, maxLength:24,
-    description:'只替换两束光的颜色。可选' + [...colors.keys()].join('、') + '，或 glow_status 返回的自定义配色名称。' },
+    description:'只替换输入框彩边和输入、发送动效共用的两种颜色。可选' + [...colors.keys()].join('、') + '，或 glow_status 返回的自定义配色名称。' },
   first: { ...hex, description:'第一束光的颜色。' },
   second: { ...hex, description:'第二束光的颜色。' },
   speed: {
@@ -27,7 +27,7 @@ const options = {
   },
   width: rangeSchema(ranges.width, '边框粗细，单位 px。'),
   reverse: { type:'boolean', description:'逆时针为 true，顺时针为 false。' },
-  mode: { type:'string', enum:modes.map(([, value]) => value), description:'流光、静态描边或隐藏。' },
+  mode: { type:'string', enum:modes.map(([, value]) => value), description:'animated 启用输入、删除和发送动效，输入框彩边仅在任务运行时流动，空闲时静止。static 始终显示静态彩边，off 隐藏插件边框。这两种模式和系统「减少动态效果」都会停用流光动效。' },
   reset: { type:'boolean', enum:[true], description:'单独使用，恢复全部默认外观。' }
 };
 const schema = properties => ({ type:'object', properties, additionalProperties:false });

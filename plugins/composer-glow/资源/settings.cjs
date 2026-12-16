@@ -6,7 +6,7 @@ const { join } = require('node:path');
 const { randomBytes } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { readAppearance, saveAppearance, readPalettes, changePalette, manage } = require('./controls.cjs');
-const { layers } = require('./effects.cjs');
+const { layers, scripts } = require('./effects.cjs');
 const { isInstalledPlugin } = require('./release.cjs');
 
 if (!isInstalledPlugin(require('../plugin.json').version)) {
@@ -19,7 +19,7 @@ const prefix = '/' + randomBytes(24).toString('hex') + '/';
 const pages = new Map([
   [prefix, ['text/html', '管理面板.html']],
   ...[...layers, 'palettes.css', 'curve.css'].map(name => [prefix + name, ['text/css', name]]),
-  ...['appearance.js', 'flow.js', 'palettes.js', 'curve.js'].map(name => [prefix + name, ['text/javascript', name]])
+  ...scripts.map(name => [prefix + name, ['text/javascript', name]])
 ]);
 for (const [route, [type, name]] of pages) {
   const path = join(__dirname, name);

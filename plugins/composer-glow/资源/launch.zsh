@@ -12,8 +12,8 @@ case "$mode" in
     ;;
   *) fail '启动参数不正确。' ;;
 esac
-scripts=(./glow.cjs ./appearance.js ./controls.cjs ./preferences.cjs ./release.cjs ./effects.cjs ./flow.js ./toolbar.js ./panel.js ./palettes.js ./curve.js)
-for file in "${scripts[@]}" ./resident.zsh ./composer-glow.css ./flow.css ./toolbar.css ./palettes.css ./curve.css; do
+scripts=(./glow.cjs ./appearance.js ./controls.cjs ./preferences.cjs ./release.cjs ./effects.cjs ./flow.js ./charge.js ./flight.js ./send.js ./toolbar.js ./panel.js ./palettes.js ./curve.js)
+for file in "${scripts[@]}" ./resident.zsh ./composer-glow.css ./flow.css ./charge.css ./toolbar.css ./palettes.css ./curve.css; do
   [[ -f "$file" && -O "$file" && -r "$file" && -s "$file" && ! -L "$file" ]] ||
     fail "流光文件不可用，请保留完整目录。$file"
 done

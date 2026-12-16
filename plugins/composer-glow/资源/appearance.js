@@ -12,7 +12,7 @@ const GlowAppearance = (() => {
   };
   const modes = [['流光', 'animated'], ['静态', 'static'], ['隐藏', 'off']];
   const variableNames = [
-    'rail', 'a', 'b', 'tail-a', 'tail-b', 'width', 'display', 'still', 'flip'
+    'rail', 'a', 'b', 'mid', 'width', 'display', 'still', 'flip'
   ];
   const palettes = [
     ['青紫 · 默认', defaults.first, defaults.second],
@@ -109,8 +109,11 @@ const GlowAppearance = (() => {
       vars['--cg-rail'] = 'linear-gradient(110deg, ' + first + ', ' + second + ')';
       vars['--cg-a'] = first;
       vars['--cg-b'] = second;
-      vars['--cg-tail-a'] = first + 'bb';
-      vars['--cg-tail-b'] = second + 'bb';
+      // 预设及自定义色的中间光带由双色混合，默认青紫使用演示的独立靛蓝。
+      vars['--cg-mid'] = '#' + [1, 3, 5].map(i => {
+        const a = parseInt(first.slice(i, i+2), 16), b = parseInt(second.slice(i, i+2), 16);
+        return Math.round((a+b)/2).toString(16).padStart(2, '0');
+      }).join('');
     }
     if (width !== defaults.width) vars['--cg-width'] = width + 'px';
     if (mode === 'off') vars['--cg-display'] = 'none';

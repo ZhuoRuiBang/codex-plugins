@@ -7,10 +7,14 @@
   <title>流光管理</title>
   <link rel="stylesheet" href="composer-glow.css">
   <link rel="stylesheet" href="flow.css">
+  <link rel="stylesheet" href="charge.css">
   <link rel="stylesheet" href="palettes.css">
   <link rel="stylesheet" href="curve.css">
   <script src="appearance.js"></script>
   <script src="flow.js"></script>
+  <script src="charge.js"></script>
+  <script src="flight.js"></script>
+  <script src="send.js"></script>
   <script src="palettes.js"></script>
   <script src="curve.js"></script>
   <style>
@@ -26,7 +30,6 @@
     body:has([data-theme="light"]) { color-scheme: light }
     #cg-preview { width: min(836px, 100%); padding: 30px 24px }
     #cg-preview .cursor-interaction { cursor: pointer }
-    #cg-preview .caption { display: block; margin: 16px 0 0; text-align: center; color: var(--dim); font-size: 12px }
   </style>
 </head>
 <body>
@@ -56,6 +59,9 @@
       margin: auto;
       padding: 18px 25px 20px;
       background: var(--well);
+      background-image: radial-gradient(circle, color-mix(in srgb, var(--ink) 14%, transparent) .8px, transparent .8px);
+      background-position: center;
+      background-size: 16px 16px;
       border: 1px solid var(--hairline);
       border-radius: 18px;
     }
@@ -107,43 +113,77 @@
       padding: 3px 12px 4px 0;
     }
     #cg-preview nav button { justify-content: flex-start; padding-inline: 10px; gap: 9px }
-    #cg-preview .pane { display: grid; grid-template-columns: minmax(0, 1fr); gap: 13px; min-width: 0; align-content: end }
+    /* 固定消息行，空框与发送后都保留演示时的飞行距离。 */
+    #cg-preview .pane {
+      --cg-preview-rail: linear-gradient(110deg, light-dark(#039bc3,#30c7e0), light-dark(#4e76f5,#487bff) 38%,
+        light-dark(#7854e4,#7863ff) 68%, light-dark(#ab67da,#c280ee));
+      display: grid; grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: 64px auto; gap: 156px; min-width: 0;
+      position: relative; isolation: isolate; width: 100%; max-width: 656px; margin: auto;
+      --paper: light-dark(#fff,#303033);
+      --ink: light-dark(#212125,#f5f5f7);
+      --tint: light-dark(#eeeff3,#28282c);
+      color: var(--ink);
+    }
+    #cg-preview .pane[data-playback] { --cg-width: 1.4px }
+    #cg-preview .pane[data-playback] textarea { height: 70px; max-height: 70px }
+    #cg-preview .pane[data-playback] :is(.add,.strength,.model) { display: none }
+    #cg-preview .pane:not([data-playback]) .sample-model { display: none }
+    #cg-preview .sample-model span { color: var(--cg-lilac) }
+    #cg-preview .playback, #cg-preview .local { display: flex; align-items: center; gap: 6px }
+    #cg-preview .playback { flex-wrap: wrap; max-width: 656px; margin: 12px auto 0; min-height: 34px }
+    #cg-preview .local { font-size: 12px; color: var(--dim); margin-right: auto }
+    #cg-preview .playback svg { width: 15px; height: 15px }
+    #cg-preview .playback .demo { color: var(--ink); background: var(--tint); font-weight: 500 }
+    #cg-preview .playback button:disabled { opacity: .55; cursor: default }
+    #cg-preview .stage { display: flex; align-items: center; justify-content: space-between; gap: 16px }
+    #cg-preview .readout {
+      display: flex; align-items: center; gap: 8px; flex: none;
+      font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums;
+    }
+    #cg-preview .readout svg { width: 19px; height: 19px; display: var(--cg-still, block) }
+    #cg-preview .readout path:first-child { stroke: var(--cg-a, light-dark(#007eaa,#5eeaff)) }
+    #cg-preview .readout path:nth-child(2) { stroke: var(--cg-b, light-dark(#8247dc,#ca98ff)) }
     #cg-preview .bubble {
-      max-width: 85%;
-      justify-self: end;
+      min-width: min(68px, 30%);
+      max-width: 68%;
       background: var(--tint);
-      padding: 9px 15px;
-      border-radius: 17px;
+      padding: 10px 16px;
+      border-radius: 21px;
       font-size: 14px;
-      white-space: pre-wrap;
-      overflow-wrap: anywhere;
-      max-height: 126px;
-      overflow: auto;
+      line-height: 21px;
+      white-space: nowrap;
+      text-align: center;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     #cg-preview [data-composer-surface-variant] {
+      grid-row: 2;
       position: relative;
       isolation: isolate;
-      border-radius: 22px;
+      border-radius: 23px;
       background: var(--paper);
-      padding: 14px 10px 9px;
-      box-shadow: 0 5px 20px var(--depth);
+      padding: 15px 20px 20px 17px;
+      box-shadow: 0 5px 24px var(--depth);
       min-width: 0;
     }
     #cg-preview textarea {
+      position: relative;
+      z-index: 11;
       display: block;
       width: 100%;
-      min-height: 40px;
+      min-height: 70px;
       max-height: 166px;
       field-sizing: content;
-      padding: 0 7px;
-      margin: 0 0 3px;
+      padding: 0 3px 0 0;
+      margin: 0 0 20px;
       border: 0;
       outline: 0;
       resize: none;
       color: var(--ink);
       font: inherit;
       font-size: 15px;
-      line-height: 24px;
+      line-height: 23px;
       background: transparent;
       caret-color: var(--tone);
       scrollbar-color: var(--dim) transparent;
@@ -167,7 +207,10 @@
     #cg-preview .file > svg { color: var(--tone); width: 16px }
     #cg-preview .file { max-width: calc(100% - 12px); overflow-wrap: anywhere }
     #cg-preview .file button { padding: 0 }
-    #cg-preview .tools .send { background: var(--ink); color: var(--paper) }
+    #cg-preview .tools .send { width: 40px; height: 40px; flex: none; background: var(--ink); color: var(--paper) }
+    #cg-preview .tools .send svg { width: 22px; height: 22px }
+    #cg-preview .send rect, #cg-preview .send[aria-label="停止"] path { opacity: 0 }
+    #cg-preview .send[aria-label="停止"] rect { opacity: 1 }
     #cg-preview .tools .send:disabled { opacity: .4; cursor: default }
     #cg-preview .tools .send:hover:not(:disabled) { background: var(--ink); color: var(--paper); opacity: .82 }
     #cg-preview .tools .send:focus-visible { outline-offset: 2px }
@@ -186,7 +229,7 @@
     }
     #cg-preview .menu button { width: 100%; border-radius: 7px; justify-content: flex-start; padding: 0 9px }
     #cg-preview .menu button[aria-pressed="true"] { font-weight: 600 }
-    #cg-preview:is([data-paused], [data-away]) [data-composer-surface-variant]::after { animation-play-state: paused }
+    #cg-preview[data-away] [data-composer-surface-variant]::after { animation-play-state: paused }
     #cg-preview :is(.heading,.footer,.row-title,.choice) {
       display: flex; align-items: center; gap: 10px;
     }
@@ -228,6 +271,7 @@
       padding: 26px 4px; margin: 0; min-width: 0; border: 0;
     }
     #cg-preview .row-title { font-weight: 550; margin: 0 0 9px }
+    #cg-preview #mode-label { flex-wrap: wrap; row-gap: 2px }
     #cg-preview .row-title :is(output,small) {
       color: var(--dim); font-size: 13px; font-weight: 430; font-variant-numeric: tabular-nums;
     }
@@ -268,9 +312,10 @@
     @media (prefers-reduced-motion: no-preference) {
       #cg-preview .layout { transition: grid-template-columns .24s cubic-bezier(.2, .75, .25, 1) }
       #cg-preview button { transition: background-color .12s, color .12s }
+      #cg-preview .send :is(path, rect) { transition: opacity .1s ease-out }
     }
-    @media (prefers-reduced-motion: reduce), (update: slow) {
-      #cg-preview .motion { display: none }
+    @media (prefers-reduced-motion: reduce), (update: slow), (forced-colors: active) {
+      #cg-preview .motion, #cg-preview .playback { display: none }
     }
     @media (forced-colors: active) {
       #cg-preview [data-composer-surface-variant] { outline: 1px solid CanvasText }
@@ -284,6 +329,13 @@
       #cg-preview nav button { justify-content: center; padding: 0 }
       #cg-preview .model { display: none }
       #cg-preview textarea { font-size: 16px }
+    }
+    @container (width < 390px) {
+      #cg-preview .readout { font-size: 12px; gap: 4px }
+      #cg-preview .readout svg, #cg-preview .local svg { display: none }
+      #cg-preview .bubble { max-width: 58% }
+      #cg-preview .playback button { padding-inline: 6px }
+      #cg-preview .stage { gap: 6px }
     }
     @media (pointer: coarse) {
       #cg-preview button { min-height: 44px; min-width: 44px }
@@ -327,8 +379,8 @@
       <button type="button" class="switch cursor-interaction" aria-label="切换对话">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 3 4 4-4 4m4-4H4m4 6-4 4 4 4m-4-4h16"/></svg><span>切换对话</span>
       </button>
-      <button type="button" class="motion cursor-interaction" aria-label="暂停预览" title="暂停预览">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14m8-14v14" stroke-width="3"/></svg>
+      <button type="button" class="motion cursor-interaction" aria-label="预览任务运行" title="预览任务运行">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16l13-8Z"/></svg>
       </button>
       <button type="button" class="theme cursor-interaction" aria-label="切换明暗外观">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14A8.5 8.5 0 0 1 10 4a8.5 8.5 0 1 0 10 10Z"/></svg>
@@ -345,8 +397,18 @@
           </button>
         </nav>
       </aside>
-      <div class="pane">
-        <div class="bubble" role="status" hidden></div>
+      <div class="pane" data-cg-scene>
+        <div class="stage">
+          <div class="readout">
+            <svg viewBox="0 0 20 20" aria-hidden="true">
+              <path d="M3.1 12.6A7.4 7.4 0 0 1 13.5 3.5"/>
+              <path d="M16.9 7.4A7.4 7.4 0 0 1 6.5 16.5"/>
+              <path fill="currentColor" stroke="none" d="M10 5.5Q10.6 9.4 14.5 10Q10.6 10.6 10 14.5Q9.4 10.6 5.5 10Q9.4 9.4 10 5.5Z"/>
+            </svg>
+            <span>空闲</span>
+          </div>
+          <div class="bubble" data-user-message-bubble role="status" hidden></div>
+        </div>
         <div data-composer-surface-variant="default" data-composer-overflow="auto" data-composer-layout="multiline">
           <div class="file" hidden>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7-5 5 5 5m10-10 5 5-5 5m-3-14-4 18"/></svg>
@@ -355,8 +417,9 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg>
             </button>
           </div>
-          <textarea data-composer-input rows="1" aria-label="试打文字，仅在预览中显示" placeholder="向 Codex 提问" spellcheck="false" autocomplete="off" autocorrect="off"></textarea>
-          <div class="tools">
+          <textarea data-composer-input rows="1" aria-label="试打文字，仅在预览中显示" placeholder="和 Codex 一起工作" spellcheck="false" autocomplete="off" autocorrect="off"></textarea>
+          <div class="tools" data-composer-trailing-controls>
+            <span class="sample-model">6.3 Astra <span>Ultra</span></span>
             <button type="button" class="add cursor-interaction" aria-label="添加示例附件" aria-pressed="false">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16M12 4v16"/></svg>
             </button>
@@ -372,14 +435,24 @@
                 <button type="button" class="cursor-interaction" aria-pressed="true">高</button>
               </div>
             </div>
-            <button type="button" class="send cursor-interaction" aria-label="在本地预览发送效果" disabled>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V5m-6 6 6-6 6 6" stroke-width="2.1"/></svg>
+            <button type="button" class="send cursor-interaction" data-cg-send aria-label="在本地预览发送效果" disabled>
+              <svg viewBox="0 0 20 20" aria-hidden="true">
+                <path d="M10 16V4m-5 5 5-5 5 5" stroke-width="2"/>
+                <rect x="5" y="5" width="10" height="10" rx="1.6" fill="currentColor" stroke="none"/>
+              </svg>
             </button>
           </div>
         </div>
       </div>
     </div>
-    <small class="caption">实时预览 · 试打的文字只留在本页</small>
+    <div class="playback">
+      <span class="local"><svg width="14" height="14" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="3" y="7" width="12" height="9" rx="2.3"/><path d="M5.5 7V5a3.5 3.5 0 0 1 7 0v2M9 10v3"/></svg>仅本地模拟</span>
+      <button type="button" class="slow cursor-interaction" aria-pressed="false">0.5× 慢放</button>
+      <button type="button" class="demo cursor-interaction">
+        <svg width="15" height="15" viewBox="0 0 18 18" stroke="currentColor" stroke-linejoin="round" stroke-width="1.6" fill="none" aria-hidden="true"><path d="M4.5 3 14 9 4.5 15Z"/></svg>
+        <span>完整演示</span>
+      </button>
+    </div>
   </section>
   <fieldset class="preferences" aria-label="外观选项">
     <div class="palette-block">
@@ -387,7 +460,7 @@
       <div class="cg-palettes"></div>
     </div>
     <div>
-      <div class="row-title" id="mode-label">边框效果</div>
+      <div class="row-title" id="mode-label">边框效果<small>「流光」含输入和发送动效，边框仅在任务中流动。</small></div>
       <div class="choice" id="mode" role="group" aria-labelledby="mode-label"></div>
     </div>
     <div>
@@ -416,12 +489,19 @@
   const root = document.getElementById("cg-preview");
   const get = selector => root.querySelector(selector);
   const editor = get("textarea");
+  const bubble = get(".bubble");
+  const send = get(".send");
+  const caption = get(".readout span");
+  const scene = get(".pane"), demo = get(".demo"), slow = get(".slow");
+  const sample = '帮我查看当前仓库的改动，按功能分组，再把这次更新整理成一份简短的发布说明。重点讲清楚输入框流光的变化，举例说明短句和长消息发送时有什么区别，最后附上本地预览的方法。';
+  let playback = null, factor = 1;
   const threads = Array.from(root.querySelectorAll("nav button"));
   const pages = [
-    { text: "", file: false, bubble: "" },
-    { text: ["把流光贴在输入框的圆角上。", "展开侧栏时跟着边框一起移动，", "换行时也保持原来的速度。"].join(String.fromCharCode(10)), file: true, bubble: "" }
+    { text: "", file: false, bubble: "", running: false },
+    { text: ["把流光贴在输入框的圆角上。", "展开侧栏时跟着边框一起移动，", "换行时也保持原来的速度。"].join(String.fromCharCode(10)), file: true, bubble: "", running: false }
   ];
   let current = 0;
+  let turn = 0;
   let dark = matchMedia("(prefers-color-scheme: dark)").matches;
   const setLabel = (element, text) => {
     element.setAttribute("aria-label", text);
@@ -436,17 +516,26 @@
     get(".file").hidden = !page.file;
     get(".add").setAttribute("aria-pressed", String(page.file));
     setLabel(get(".add"), page.file ? "移除示例附件" : "添加示例附件");
-    get(".send").disabled = !editor.value.trim() && !page.file;
-    get(".bubble").textContent = page.bubble;
-    get(".bubble").hidden = !page.bubble;
+    const hasDraft = !!editor.value.trim() || page.file;
+    send.disabled = !page.running && !hasDraft;
+    const action = page.running ? (hasDraft ? "引导" : "停止") : "在本地预览发送效果";
+    if (send.ariaLabel !== action) setLabel(send, action);
+    if (bubble.dataset.turnKey !== page.turnKey) {
+      if (page.turnKey) bubble.dataset.turnKey = page.turnKey;
+      else delete bubble.dataset.turnKey;
+      bubble.textContent = page.bubble;
+      bubble.hidden = !page.bubble;
+    }
   }
   function select(index) {
+    if (playback) previewTask(false);
+    sending.reset();
     pages[current].text = editor.value;
     current = index;
     threads.forEach((button, i) => button.setAttribute("aria-pressed", String(i === current)));
     get(".name").textContent = threads[current].getAttribute("aria-label");
     editor.value = pages[current].text;
-    update();
+    previewTask(pages[current].running);
   }
   const toggleFile = () => {
     pages[current].file = !pages[current].file;
@@ -477,14 +566,33 @@
     root.dataset.theme = dark ? "dark" : "light";
     theme();
   };
-  function pausePreview(still) {
-    root.toggleAttribute("data-paused", still);
-    get(".motion svg").innerHTML = still ? '<path d="M7 4v16l13-8Z"/>' : '<path d="M8 5v14m8-14v14" stroke-width="3"/>';
-    const title = still ? "继续预览" : "暂停预览";
+  // 与实际输入框一样切换发送和停止按钮，只模拟当前预览对话。
+  function previewTask(running) {
+    const page = pages[current];
+    if (!running) {
+      clearTimeout(page.timer);
+      sending.reset();
+      endDemo(true);
+    }
+    page.running = running;
+    slow.disabled = running;
+    const title = running ? "结束任务预览" : "预览任务运行";
+    get(".motion path").setAttribute("d", running ? "M6 6h12v12H6Z" : "M7 4v16l13-8Z");
     get(".motion").title = title;
     setLabel(get(".motion"), title);
+    caption.textContent = running ? "模拟任务运行中" : "空闲";
+    update();
+    sending.refresh();
   }
-  get(".motion").onclick = () => pausePreview(!root.hasAttribute("data-paused"));
+  // 发送演示在命中后自动收尾。手动点击「预览任务运行」仍可持续预览。
+  function finishLater(page) {
+    clearTimeout(page.timer);
+    page.timer = setTimeout(() => {
+      if (page === pages[current]) previewTask(false);
+      else page.running = false;
+    }, 2300);
+  }
+  get(".motion").onclick = () => previewTask(!playback && !pages[current].running);
   get(".add").onclick = get(".remove").onclick = toggleFile;
   get(".level").onclick = () => showMenu(get(".menu").hidden);
   get(".menu").querySelectorAll("button").forEach(button => {
@@ -508,15 +616,100 @@
       get(".level").focus();
     }
   };
-  get(".send").onclick = () => {
+  send.onclick = () => {
     const page = pages[current];
+    if (send.ariaLabel === "停止") return previewTask(false);
+    if (playback) {
+      clearTimeout(playback.timer);
+      demoLabel("再演示一次");
+    }
+    page.turnKey = "preview-" + ++turn;
     page.bubble = [page.file ? "composer-glow.css" : "", editor.value.trim()].filter(Boolean).join(String.fromCharCode(10));
     editor.value = "";
     page.file = false;
-    update();
-    editor.focus();
+    previewTask(true);
+    if (!playback) {
+      editor.focus({ preventScroll:true });
+      if (bubble.getBoundingClientRect().top < 0) scene.scrollIntoView({block:"nearest"});
+    }
+    if (get("[data-cg-launch]")) caption.textContent = "发送中";
+    finishLater(page);
   };
-  editor.addEventListener("input", update);
+  // 演示只写本页的预览框，按原版节奏写入、退格和发送。
+  function demoLabel(text) {
+    get(".demo span").textContent = text;
+    get(".demo path").setAttribute("d", text === "取消演示" ? "M4 4h10v10H4Z" : "M4.5 3 14 9 4.5 15Z");
+  }
+  function endDemo(restore) {
+    if (!playback) return;
+    clearTimeout(playback.timer);
+    if (restore) {
+      editor.value = playback.text;
+      pages[current].file = playback.file;
+    }
+    playback = null;
+    scene.removeAttribute("data-playback");
+    flow.setSpeed(draft.speed);
+    demoLabel("完整演示");
+    slow.disabled = pages[current].running;
+  }
+  demo.onclick = () => {
+    if (playback && !pages[current].running) return previewTask(false);
+    if (pages[current].running) previewTask(false);
+    sending.reset();
+    const page = pages[current];
+    playback = { text: editor.value, file: page.file };
+    page.bubble = editor.value = "";
+    delete page.turnKey;
+    page.file = false;
+    scene.setAttribute("data-playback", "");
+    slow.disabled = true;
+    demoLabel("取消演示");
+    flow.setSpeed(840);
+    update();
+    scene.scrollIntoView({block:"nearest"});
+    const correction = sample.indexOf("改动"), drafts = ["提", "提交", "提", ""];
+    let index = 0, step = 0;
+    function type() {
+      if (!playback || page.running) return;
+      const correcting = index === correction && step < drafts.length;
+      editor.value = correcting ? sample.slice(0,index)+drafts[step] : sample.slice(0,++index);
+      editor.scrollTop = editor.scrollHeight;
+      send.disabled = false;
+      sending.previewEdit(editor, correcting && step >= 2 ? "delete" : "insert");
+      const delay = correcting ? [80,350,145,440][step++] : ("，。".includes(sample[index-1]) ? 118 : 38);
+      playback.timer = index >= sample.length ? setTimeout(() => send.click(), 160*factor) : setTimeout(type, delay*factor);
+    }
+    if (playback.text) playback.timer = setTimeout(type, 130);
+    else type();
+  };
+  slow.onclick = () => {
+    factor = factor === 1 ? 2 : 1;
+    slow.setAttribute("aria-pressed", String(factor === 2));
+    sending.setFactor(factor);
+  };
+  function takeOver() {
+    if (playback) endDemo(false);
+  }
+  editor.addEventListener("beforeinput", takeOver);
+  editor.addEventListener("compositionstart", takeOver);
+  matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", () => {
+    if (playback) previewTask(false);
+  });
+  editor.addEventListener("keydown", event => {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229 ||
+        event.defaultPrevented || send.ariaLabel === "停止" || send.disabled) return;
+    event.preventDefault();
+    send.click();
+  });
+  editor.addEventListener("input", () => {
+    const page = pages[current];
+    if (!page.running) {
+      page.bubble = "";
+      delete page.turnKey;
+    }
+    update();
+  });
   if (!CSS.supports("field-sizing", "content")) {
     new ResizeObserver(update).observe(get(".layout"));
   }
@@ -532,6 +725,17 @@
 
   const { defaults, ranges, modes, validate, variables } = GlowAppearance;
   const flow = watchGlowFlow(GlowAppearance);
+  const sending = watchGlowSend(GlowAppearance, flow, root, {
+    charge(count) {
+      if (pages[current].running) return;
+      const text = count ? "蓄力 " + count.toLocaleString("zh-CN") : "空闲";
+      if (caption.textContent !== text) caption.textContent = text;
+    },
+    impact() {
+      caption.textContent = "模拟任务运行中";
+      finishLater(pages[current]);
+    }
+  });
   const width = Object.assign(get("#width"), ranges.width, { value:defaults.width });
   const renderCurve = mountSpeedCurve(get(".cg-curve"), GlowAppearance, { edit, flush:flushSave });
   const controls = get(".preferences");
@@ -581,11 +785,14 @@
     get('output[for="width"]').textContent = draft.width + " px";
     width.setAttribute("aria-valuetext", draft.width + " px");
     renderCurve(draft, busy || !!readError);
-    flow.setSpeed(draft.speed);
+    flow.setSpeed(playback ? 840 : draft.speed);
     get("#mode").querySelectorAll("button").forEach(button => {
       button.setAttribute("aria-pressed", String(button.dataset.value === draft.mode));
     });
     const moving = draft.mode === "animated";
+    if (!moving && playback) previewTask(false);
+    get(".playback").hidden = !moving;
+    if (!moving) caption.textContent = pages[current].running ? "模拟任务运行中" : "空闲";
     get("#direction").querySelectorAll("button").forEach(button => {
       button.setAttribute("aria-pressed", String((button.dataset.value === "reverse") === draft.reverse));
       button.disabled = !moving;
@@ -598,13 +805,13 @@
     retry.disabled = busy;
     get("#refresh").disabled = busy || saving;
     for (const button of manager.querySelectorAll("button")) button.disabled = busy || saving;
+    sending.refresh();
   }
   function edit(changes, continuous = false) {
     if (busy) return;
     const next = validate({ ...draft, ...changes });
     if (!differs(next) && !readError && !saveError) return;
     draft = next;
-    if (root.hasAttribute("data-paused")) pausePreview(false);
     if (service?.installed) {
       readError = null;
       saveError = "";

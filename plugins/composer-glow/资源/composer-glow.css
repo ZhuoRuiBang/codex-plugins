@@ -1,11 +1,33 @@
 /* 聊天页的圆角在根节点，首页在 body。绘制范围只包括输入框的装饰层。 */
 @media screen and (forced-colors: none) {
+  /* 面板、输入框和画布使用同一套明暗色值，选色器的局部试色优先。 */
+  [data-composer-surface-variant] {
+    --cg-ice: var(--cg-a, #007eaa);
+    --cg-lilac: var(--cg-b, #8247dc);
+    --cg-beam: var(--cg-mid, #355aea);
+    --cg-center: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not(.light, [data-theme="light"]) [data-composer-surface-variant]:not([data-theme="light"] *) {
+      --cg-ice: var(--cg-a, #5eeaff);
+      --cg-lilac: var(--cg-b, #ca98ff);
+      --cg-beam: var(--cg-mid, #82afff);
+      --cg-center: #f7ffff;
+    }
+  }
+  :is(:root.dark, [data-theme="dark"]) [data-composer-surface-variant]:not([data-theme="light"] *) {
+    --cg-ice: var(--cg-a, #5eeaff);
+    --cg-lilac: var(--cg-b, #ca98ff);
+    --cg-beam: var(--cg-mid, #82afff);
+    --cg-center: #f7ffff;
+  }
   :is(
     [data-composer-surface-variant][data-composer-overflow]:not([data-composer-appearance="discussion"]),
     [data-composer-surface-variant]:not([data-composer-overflow], [data-composer-appearance="discussion"])
       [data-composer-body][data-composer-layout]
   ):has([data-composer-input]):not(
-    [inert], [inert] *, [hidden], [hidden] *, [data-codex-inactive-chat-pane] *
+    [inert]:not([data-cg-follow-up]), [inert]:not([data-cg-follow-up]) *,
+    [hidden], [hidden] *, [data-codex-inactive-chat-pane] *
   )::after {
     content: "";
     display: var(--cg-display, block);
@@ -23,7 +45,7 @@
     mask-composite: exclude;
     background:
       var(--cg-orbit, none),
-      var(--cg-rail, linear-gradient(110deg, #16badc, #457bff 36%, #7665ff 66%, #b477f4));
+      var(--cg-rail, var(--cg-preview-rail, linear-gradient(110deg, #16badc, #457bff 36%, #7665ff 66%, #b477f4)));
     animation: var(--cg-motion, none);
   }
 }

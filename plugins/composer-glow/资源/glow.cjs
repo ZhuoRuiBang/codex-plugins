@@ -7,7 +7,7 @@ const appearance = require('./appearance.js');
 const controls = require('./controls.cjs');
 const mountToolbar = require('./toolbar.js');
 const mountPanel = require('./panel.js');
-const { loadStylesheet } = require('./effects.cjs');
+const { scripts, loadStylesheet } = require('./effects.cjs');
 const { sessionRelease } = require('./release.cjs');
 
 // 监听目录才能收到原子替换后的文件事件。只读取已安装的、有可信标记的配置。
@@ -127,7 +127,7 @@ function runSession(name) {
   const toolbarCss = ['toolbar.css', 'palettes.css', 'curve.css'].map(readAsset).join('\n');
   // 保留此会话启动时的组件快照，避免更新时混用两个版本的浮层代码。
   const toolbarSource = [
-    '(() => {', readAsset('appearance.js'), readAsset('flow.js'), readAsset('palettes.js'), readAsset('curve.js'),
+    '(() => {', ...scripts.map(readAsset),
     'return (' + mountToolbar.toString() + ')(GlowAppearance, ' +
       JSON.stringify(toolbarCss) + ', (' + mountPanel.toString() + '));',
     '})()'
