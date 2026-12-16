@@ -1,12 +1,12 @@
 @media screen and (forced-colors: none) {
-  /* 发送气泡和输入框共用当前配色的两束光及其拖尾。 */
+  /* 输入框的两束光相隔半周，分别带一条拖尾。 */
   @media (prefers-reduced-motion: no-preference) and (update: fast) {
-    :root:not([data-reduced-motion="true"]) :is([data-composer-surface-variant],.cg-message-pass) {
+    :root:not([data-reduced-motion="true"]) [data-composer-surface-variant] {
       --cg-lights:
-        radial-gradient(circle, var(--cg-center,#fff) 9px, var(--cg-ice,var(--cg-a,#59eaff)) 15px, transparent min(45px,var(--cg-reach,76px))) center / 200% 200% no-repeat,
-        radial-gradient(circle, var(--cg-center,#fff) 9px, var(--cg-lilac,var(--cg-b,#d0a1ff)) 15px, transparent min(45px,var(--cg-reach,76px))) center / 200% 200% no-repeat,
-        radial-gradient(circle, color-mix(in srgb,var(--cg-ice,var(--cg-a,#59eaff)) 73%,transparent), transparent var(--cg-reach,76px)) center / 200% 200% no-repeat,
-        radial-gradient(circle, color-mix(in srgb,var(--cg-lilac,var(--cg-b,#d0a1ff)) 73%,transparent), transparent var(--cg-reach,76px)) center / 200% 200% no-repeat;
+        radial-gradient(circle, var(--cg-center,#fff) 9px, var(--cg-ice,var(--cg-a,#59eaff)) 15px, transparent 45px) center / 200% 200% no-repeat,
+        radial-gradient(circle, var(--cg-center,#fff) 9px, var(--cg-lilac,var(--cg-b,#d0a1ff)) 15px, transparent 45px) center / 200% 200% no-repeat,
+        radial-gradient(circle, color-mix(in srgb,var(--cg-ice,var(--cg-a,#59eaff)) 73%,transparent), transparent 76px) center / 200% 200% no-repeat,
+        radial-gradient(circle, color-mix(in srgb,var(--cg-lilac,var(--cg-b,#d0a1ff)) 73%,transparent), transparent 76px) center / 200% 200% no-repeat;
     }
     /* 追加时按钮会从引导或排队切成加载中，再变回停止。沿用原动画。 */
     :root:not([data-reduced-motion="true"]) [data-composer-surface-variant]:not(
@@ -25,7 +25,6 @@
       --cg-orbit: var(--cg-still, var(--cg-lights));
     }
     :root:not([data-reduced-motion="true"]) .cg-message-pass {
-      --cg-reach: 38px;
       opacity: 0;
       position: fixed;
       top: 0;
@@ -36,9 +35,29 @@
       box-sizing: border-box;
       contain: strict;
       padding: var(--cg-width, 1px);
-      background: var(--cg-lights);
+      /* 保留光头和拖尾两组位置，供左右两侧继承。 */
+      background-image: none, none;
       mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
       mask-composite: exclude;
+    }
+    /* 两侧共用父层的位移动画和描边遮罩。靠近顶边中点时各自保留亮芯。 */
+    :root:not([data-reduced-motion="true"]) .cg-message-pass::before,
+    :root:not([data-reduced-motion="true"]) .cg-message-pass::after {
+      content: "";
+      position: absolute;
+      inset: 0 50% 0 0;
+      --cg-side: var(--cg-ice);
+      background-image:
+        radial-gradient(circle, var(--cg-center) 2px, var(--cg-side) 5px, transparent min(16px, var(--cg-reach))),
+        radial-gradient(circle, color-mix(in srgb, var(--cg-side) 78%, transparent), transparent var(--cg-reach));
+      background-size: 200% 200%;
+      background-repeat: no-repeat;
+      background-position: inherit;
+    }
+    :root:not([data-reduced-motion="true"]) .cg-message-pass::after {
+      inset: 0 0 0 50%;
+      --cg-side: var(--cg-lilac);
+      transform: scaleX(-1);
     }
   }
 }

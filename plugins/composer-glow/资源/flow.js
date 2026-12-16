@@ -33,8 +33,10 @@ function watchGlowFlow(appearance) {
   // 两条路径都从底边中点向左。输入框两束光相隔半周，气泡两束光左右镜像。
   function path(w, h, r, loop = true) {
     const run = w / 2 - r, arc = Math.PI * r / 2, half = 2*run + 2*arc + h - 2*r;
-    const lag = Math.min(52, half / 4, h * .65), length = loop ? 2*half : half + lag;
-    function pair(distance) {
+    const reach = Math.min(38, w * .3, h * .8);
+    const lag = loop ? Math.min(52, half / 4, h * .65) : reach * .48;
+    const length = loop ? 2*half : half + lag;
+    function lightsAt(distance) {
       const s = loop ? (distance + length) % length : Math.max(0, Math.min(half, distance));
       const d = s > half ? s - half : s, u = Math.min(d, half - d);
       let x, y;
@@ -47,8 +49,10 @@ function watchGlowFlow(appearance) {
         x = 0; y = h - r - (u - run - arc);
       }
       if (d > half / 2) y = h - y;
+      // 气泡只计算左半边的光头和拖尾，右半边镜像同一帧，渐变不会跨过中线。
+      if (!loop) return (x - w / 2) + 'px ' + (y - h) + 'px';
       const a = (x - w) + 'px ' + (y - h) + 'px';
-      const b = -x + 'px ' + (loop ? -y : y - h) + 'px';
+      const b = -x + 'px ' + -y + 'px';
       return s > half ? b + ',' + a : a + ',' + b;
     }
     // 光尾也要在转角处取样，避免从斜线切过圆角。每段直线只需首尾两帧。
@@ -64,7 +68,7 @@ function watchGlowFlow(appearance) {
       }
     }
     // 输入框多一层静态底色，始终固定在原位。
-    const position = d => pair(d) + ',' + pair(d - lag) + (loop ? ',0 0' : '');
+    const position = d => lightsAt(d) + ',' + lightsAt(d - lag) + (loop ? ',0 0' : '');
     if (loop) return { w, h, r, length, stops, position, split:(run + arc / 2) / length };
     const keys = [...stops].sort((a, b) => a - b).map(d => ({
       offset:d / length, backgroundPosition:position(d), opacity:Math.min(1, (length - d) / lag)
@@ -72,7 +76,7 @@ function watchGlowFlow(appearance) {
     // 单侧路程很短时，给分流和汇合多留一点时间。长气泡保持原速。
     const compact = Math.max(0, Math.min(1, (230 - half) / 130));
     const travel = Math.max(440, 1000 * length / 840) / .65;
-    return { keys, duration:(travel + 260 * compact) * factor };
+    return { keys, reach, duration:(travel + 260 * compact) * factor };
   }
 
   function frames(loop, iteration) {
@@ -190,9 +194,8 @@ function watchGlowFlow(appearance) {
         previous = null;
         const r = radiusFor(getComputedStyle(target).borderTopLeftRadius, w, h);
         Object.assign(style, { width:w+'px', height:h+'px', borderRadius:r+'px' });
-        // 窄气泡的两束光要能看清分开、转弯和汇合。
-        style.setProperty('--cg-reach', Math.max(20, Math.min(38, w * .34)) + 'px');
-        const { keys, duration } = path(w, h, r, false);
+        const { keys, duration, reach } = path(w, h, r, false);
+        style.setProperty('--cg-reach', reach + 'px');
         if (animation) {
           animation.effect.setKeyframes(keys);
           retime(animation, duration);
