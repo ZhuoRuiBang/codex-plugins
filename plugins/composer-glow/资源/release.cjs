@@ -42,15 +42,26 @@ function watcherAlive() {
   }
 }
 
-// 在会话创建时固定当前版本。只有新监听器已就绪且未暂停时才提示重启。
-function sessionRelease() {
-  const current = __dirname === runtime ? helperVersion() : require('../plugin.json').version;
-  return running => {
-    const version = helperVersion();
-    const ready = version && current && version !== current &&
-      !fs.existsSync(join(runtime, '.plugin-paused')) && (running ?? watcherAlive());
-    return { current, ready: ready ? version : null };
-  };
+function initialVersion() {
+  return __dirname === runtime ? helperVersion() : require('../plugin.json').version;
 }
 
-module.exports = { isInstalledPlugin, helperVersion, sessionRelease };
+// 以每个窗口已挂载的版本为准。只在新监听器已就绪且未暂停时提示重启。
+function sessionRelease(current, running) {
+  const version = helperVersion();
+  const ready = version && current && version !== current &&
+    !fs.existsSync(join(runtime, '.plugin-paused')) && (running ?? watcherAlive());
+  return { current, ready: ready ? version : null };
+}
+
+// 源码预览不跟随常驻更新。安装器成功提交的版本须与当前辅助程序一致。
+function committedVersion() {
+  if (__dirname !== runtime || fs.existsSync(join(runtime, '.plugin-paused'))) return null;
+  const file = join(runtime, '.ui-ready');
+  const info = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!info?.isFile() || info.uid !== process.getuid() || info.size > 128 || (info.mode & 0o022)) return null;
+  const version = fs.readFileSync(file, { encoding:'utf8', flag:fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW }).trim();
+  return version === helperVersion() && watcherAlive() ? version : null;
+}
+
+module.exports = { isInstalledPlugin, helperVersion, initialVersion, sessionRelease, committedVersion };

@@ -2,11 +2,12 @@
   /* 输入框的两束光相隔半周，分别带一条拖尾。 */
   @media (prefers-reduced-motion: no-preference) and (update: fast) {
     :root:not([data-reduced-motion="true"]) [data-composer-surface-variant] {
+      /* 光尾最远 76px，渐变不再随输入框一起放大。 */
       --cg-lights:
-        radial-gradient(circle, var(--cg-center,#fff) 9px, var(--cg-ice,var(--cg-a,#59eaff)) 15px, transparent 45px) center / 200% 200% no-repeat,
-        radial-gradient(circle, var(--cg-center,#fff) 9px, var(--cg-lilac,var(--cg-b,#d0a1ff)) 15px, transparent 45px) center / 200% 200% no-repeat,
-        radial-gradient(circle, color-mix(in srgb,var(--cg-ice,var(--cg-a,#59eaff)) 73%,transparent), transparent 76px) center / 200% 200% no-repeat,
-        radial-gradient(circle, color-mix(in srgb,var(--cg-lilac,var(--cg-b,#d0a1ff)) 73%,transparent), transparent 76px) center / 200% 200% no-repeat;
+        radial-gradient(circle, var(--cg-center,#fff) 9px, var(--cg-ice,var(--cg-a,#59eaff)) 15px, transparent 45px) center / 152px 152px no-repeat,
+        radial-gradient(circle, var(--cg-center,#fff) 9px, var(--cg-lilac,var(--cg-b,#d0a1ff)) 15px, transparent 45px) center / 152px 152px no-repeat,
+        radial-gradient(circle, color-mix(in srgb,var(--cg-ice,var(--cg-a,#59eaff)) 73%,transparent), transparent 76px) center / 152px 152px no-repeat,
+        radial-gradient(circle, color-mix(in srgb,var(--cg-lilac,var(--cg-b,#d0a1ff)) 73%,transparent), transparent 76px) center / 152px 152px no-repeat;
     }
     /* 追加时按钮会从引导或排队切成加载中，再变回停止。沿用原动画。 */
     :root:not([data-reduced-motion="true"]) [data-composer-surface-variant]:not(
@@ -50,7 +51,7 @@
       background-image:
         radial-gradient(circle, var(--cg-center) 2px, var(--cg-side) 5px, transparent min(16px, var(--cg-reach))),
         radial-gradient(circle, color-mix(in srgb, var(--cg-side) 78%, transparent), transparent var(--cg-reach));
-      background-size: 200% 200%;
+      background-size: 76px 76px;
       background-repeat: no-repeat;
       background-position: inherit;
     }

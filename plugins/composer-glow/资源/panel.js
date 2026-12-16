@@ -104,10 +104,10 @@ module.exports = function mountPanel(shadow, appearance, { edit, flush, onRefres
   const currentVersion = element(footer, 'span');
   const nextVersion = element(footer, 'span', 'ready');
   nextVersion.setAttribute('role', 'status');
-  function updateRelease({ current, ready }) {
+  function updateRelease({ current, ready }, pending = false) {
     footer.hidden = !current;
     currentVersion.textContent = current ? 'v' + current : '';
-    const message = ready && ready !== current ? 'v' + ready + ' 下次启动生效' : '';
+    const message = ready && ready !== current ? 'v' + ready + (pending ? ' 收起后更新' : ' 下次启动生效') : '';
     if (nextVersion.textContent !== message) nextVersion.textContent = message;
   }
 

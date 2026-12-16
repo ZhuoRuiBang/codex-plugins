@@ -1,8 +1,9 @@
 'use strict';
 
 // 路径只随尺寸改变。曲线按时间循环，浏览器在两次关键帧更新之间自行播放。
-function watchGlowFlow(appearance) {
+function watchGlowFlow(appearance, onIdle) {
   const loops = new Map(), passes = new Set();
+  const events = new AbortController();
   let speed = appearance.defaults.speed, distances = null, factor = 1;
 
   // 与 flow.css 对应。运行时优先跟随输入框末端的追问按钮。
@@ -50,9 +51,10 @@ function watchGlowFlow(appearance) {
       }
       if (d > half / 2) y = h - y;
       // 气泡只计算左半边的光头和拖尾，右半边镜像同一帧，渐变不会跨过中线。
-      if (!loop) return (x - w / 2) + 'px ' + (y - h) + 'px';
-      const a = (x - w) + 'px ' + (y - h) + 'px';
-      const b = -x + 'px ' + -y + 'px';
+      // 与 flow.css 的固定渐变尺寸对应，背景原点在光心左上方一个半径处。
+      if (!loop) return (x - 38) + 'px ' + (y - 38) + 'px';
+      const a = (x - 76) + 'px ' + (y - 76) + 'px';
+      const b = (w - x - 76) + 'px ' + (h - y - 76) + 'px';
       return s > half ? b + ',' + a : a + ',' + b;
     }
     // 光尾也要在转角处取样，避免从斜线切过圆角。每段直线只需首尾两帧。
@@ -162,7 +164,7 @@ function watchGlowFlow(appearance) {
   function stopPasses() {
     for (const entry of passes) entry.stop();
   }
-  function pass(getBubble, colors) {
+  function pass(getBubble, colors, impactTime) {
     const entry = { stop };
     const light = document.createElement('div');
     light.className = 'cg-message-pass';
@@ -179,13 +181,12 @@ function watchGlowFlow(appearance) {
       cancelAnimationFrame(frame);
       animation?.cancel();
       light.remove();
+      if (!passes.size) onIdle?.();
     }
-    function follow() {
-      const target = getBubble();
-      if (!target) return stop();
-      const rect = target.getBoundingClientRect();
-      if (!rect.width || !rect.height || rect.bottom < 0 || rect.top >= innerHeight ||
-          target.closest('[data-codex-inactive-chat-pane], [inert], [aria-hidden="true"]')) return stop();
+    function follow(now) {
+      const sample = getBubble(now);
+      if (!sample || sample.rect.bottom < 0 || sample.rect.top >= innerHeight) return stop();
+      const { target, rect } = sample;
       // 入场时仅做跟随缩放，气泡真正换行或改变大小时再计算圆角路径。
       const width = target.offsetWidth, height = target.offsetHeight;
       if (!width || !height) return stop();
@@ -214,7 +215,7 @@ function watchGlowFlow(appearance) {
       frame = requestAnimationFrame(follow);
     }
     passes.add(entry);
-    follow();
+    follow(impactTime);
   }
   function repeat(event) {
     if (!distances || event.animationName !== 'cg-border-loop' || event.pseudoElement !== '::after') return;
@@ -239,7 +240,7 @@ function watchGlowFlow(appearance) {
       if (loops.get(el)?.animation !== animation) return;
       loops.delete(el);
       observer.unobserve(el);
-    }, { once:true });
+    }, { once:true, signal:events.signal });
   }
   function start(event) {
     if (event.animationName !== 'cg-border-loop' || event.pseudoElement !== '::after') return;
@@ -248,6 +249,7 @@ function watchGlowFlow(appearance) {
   document.addEventListener('animationstart', start, true);
   for (const animation of document.getAnimations()) track(animation);
   return {
+    get passing() { return passes.size > 0; },
     pass, stopPasses, taskButton, isFollowUp:button => button.matches(followUp),
     // 慢放只改变播放时间，切换时保留光点所在的位置和曲线当前的周期。
     setFactor(value = 1) {
@@ -269,6 +271,7 @@ function watchGlowFlow(appearance) {
       for (const loop of loops.values()) if (loop.route) update(loop, loop.route);
     },
     dispose() {
+      events.abort();
       stopPasses();
       document.removeEventListener('animationstart', start, true);
       document.removeEventListener('animationiteration', repeat, true);

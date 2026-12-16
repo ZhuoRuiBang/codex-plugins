@@ -57,6 +57,7 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
     dropCharge();
     editor = surface = composition = edit = null;
     pasteUntil = deferred = count = frame = 0;
+    feedback.idle?.();
   }
   function cancelSend() {
     pending?.finish();
@@ -163,11 +164,11 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
   }
   function launch(box, source, getBubble, power, colors) {
     const release = () => box.removeAttribute('data-cg-launch');
-    const stop = launchGlowFlight(source, getBubble, power, colors, () => {
+    const stop = launchGlowFlight(source, getBubble, power, colors, now => {
       release();
-      flow.pass(getBubble, colors);
+      flow.pass(getBubble, colors, now);
       feedback.impact?.();
-    }, () => { release(); flights.delete(stop); }, factor);
+    }, () => { release(); flights.delete(stop); feedback.idle?.(); }, factor);
     flights.add(stop);
   }
   const turn = bubble => bubble.closest('[data-turn-key]')?.dataset.turnKey || bubble;
@@ -214,8 +215,8 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
     // 回车和点击可能对应同一次提交。替换未确认的等待，已发射的光束继续飞向各自的气泡。
     pending?.finish();
     armed = null;
-    let tick, target, clip, previousBottom, settleUntil, launchPage;
-    let draftCleared = false;
+    let tick, target, clip, previousBottom, settleUntil, launchPage, sample;
+    let draftCleared = false, changed = false;
     function cleared() {
       if (!draftCleared && (!field.isConnected || !/[^\s\u200b\ufeff]/.test(contents(field)))) {
         draftCleared = true;
@@ -240,13 +241,19 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
       return target;
     }
     // 提交中的临时气泡可能被正式气泡替换，只在节点被换掉或隐藏时重新定位。
-    function activeTarget() {
-      return target?.isConnected && !target.closest(inactive + ',[data-composer-rail-item="exiting"]') &&
-        target.getClientRects().length;
+    function targetRect() {
+      if (!target?.isConnected || target.closest(inactive + ',[data-composer-rail-item="exiting"]')) return;
+      const rect = target.getBoundingClientRect();
+      if (rect.width && rect.height) return rect;
     }
-    function getBubble() {
+    // 每次发送独立缓存。光束、命中粒子和绕边在同一帧共用一次布局读取。
+    function getBubble(now) {
       if (location.pathname !== launchPage) return;
-      return activeTarget() ? target : locate();
+      if (now == null || now === sample.time) return sample;
+      const rect = targetRect() || (locate() && targetRect());
+      if (!rect) return;
+      sample = { time:now, target, rect };
+      return sample;
     }
     function check() {
       tick = 0;
@@ -255,8 +262,16 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
       // 只等待本输入框的临时锁解除。下面的观察器会在 inert 移除时再次检查。
       if (box.inert) return;
       if (!cleared()) return;
-      if (!activeTarget() && !locate()) return;
-      const rect = target.getBoundingClientRect();
+      const recheck = changed && target;
+      changed = false;
+      let rect = targetRect();
+      if (!rect && (!target?.isConnected || recheck || performance.now() >= settleUntil)) {
+        if (locate()) rect = targetRect();
+      }
+      if (!rect) {
+        if (target && performance.now() < settleUntil) schedule();
+        return;
+      }
       // 长草稿清空后输入框会收起，原按钮也可能被停止按钮替换。
       const anchor = flow.taskButton(box) || sender;
       const latest = anchor.getBoundingClientRect();
@@ -265,10 +280,10 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
       const bounds = clip?.getBoundingClientRect();
       const top = bounds ? bounds.bottom + 1 : body.getBoundingClientRect().top;
       const limit = Math.min(origin.top - 12, top > 0 ? top : innerHeight);
-      if (!rect.width || !rect.height || rect.bottom <= 0 || rect.bottom > limit || (bounds && rect.top < bounds.top - 1) ||
+      if (rect.bottom <= 0 || rect.bottom > limit || (bounds && rect.top < bounds.top - 1) ||
           rect.right <= 0 || rect.left >= innerWidth) {
-        // 滚动过程中可能先挂载屏外的历史气泡，仍要接住随后出现的排队行。
-        if (queue && !clip) locate();
+        // 只有结构变化时才重查屏外目标，滚动帧不重复扫描整段对话。
+        if (recheck && queue && !clip) locate();
         // 布局过渡未必会产生滚动事件，只在气泡刚插入时逐帧等待。
         if (performance.now() < settleUntil) schedule();
         return;
@@ -277,6 +292,7 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
       previousBottom = rect.bottom;
       if (moved) return schedule();
       launchPage = location.pathname;
+      sample = { target, rect };
       finish(true);
       launch(box, origin, getBubble, power, colors);
     }
@@ -295,14 +311,17 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
       clearTimeout(timer);
       pending = null;
       refresh();
+      if (!launching) feedback.idle?.();
     }
     // 空闲时的首发等光束抵达再开始流动，已在运行的边框始终保持原进度。
     if (queue) box.setAttribute('data-cg-follow-up', '');
     else if (!flow.taskButton(box)) box.setAttribute('data-cg-launch', '');
     // 同一帧可能经过清稿、插入、替换和滚动。合并后只读一次布局。
-    const watcher = new MutationObserver(schedule);
-    watcher.observe(root, { childList:true, subtree:true, characterData:true,
+    const watcher = new MutationObserver(() => { changed = true; schedule(); });
+    watcher.observe(root, { childList:true, subtree:true,
       attributeFilter:['data-turn-key', 'data-user-message-bubble', 'data-composer-rail-item', 'hidden', 'inert', 'aria-hidden'] });
+    // 清稿可能只修改文本节点，无需监听整段对话的流式文字。
+    watcher.observe(field, { subtree:true, characterData:true });
     root.addEventListener('scroll', schedule, options);
     const timer = setTimeout(finish, 2600);
     pending = { finish, cleared };
@@ -356,6 +375,7 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
         if (composition?.deleting && !e.data) edit = 'delete';
         else if (composition && !composition.size && e.data) edit = 'insert';
         composition = null;
+        feedback.idle?.();
         break;
       case 'beforeinput':
       case 'input':
@@ -392,6 +412,7 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
   window.addEventListener('pagehide', reset, options);
   refresh();
   return { refresh, reset,
+    get busy() { return !!(composition || pending || flights.size || flow.passing); },
     setFactor(value) {
       factor = value;
       dropCharge();

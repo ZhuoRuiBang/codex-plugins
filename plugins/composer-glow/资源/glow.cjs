@@ -5,13 +5,11 @@ const { join } = require('node:path');
 const { homedir } = require('node:os');
 const appearance = require('./appearance.js');
 const controls = require('./controls.cjs');
-const mountToolbar = require('./toolbar.js');
-const mountPanel = require('./panel.js');
-const { scripts, loadStylesheet } = require('./effects.cjs');
-const { sessionRelease } = require('./release.cjs');
+const { loadInterface, runtimeSignature } = require('./effects.cjs');
+const { initialVersion, sessionRelease, committedVersion } = require('./release.cjs');
 
 // 监听目录才能收到原子替换后的文件事件。只读取已安装的、有可信标记的配置。
-function observeAppearance(onChange, onRemoved) {
+function observeInstallation(onChange, onRemoved, onUpdate) {
   const base = join(homedir(), 'Library/Application Support/ComposerGlowCSS');
   const marker = join(base, '.owner');
   const file = join(base, '外观.json');
@@ -33,7 +31,7 @@ function observeAppearance(onChange, onRemoved) {
     const current = fs.lstatSync(path, { throwIfNoEntry: false });
     return current && current.dev === original.dev && current.ino === original.ino;
   };
-  let watcher, timeout, stopped = false;
+  let watcher, timeout, stopped = false, checkUpdate = true;
   function dispose() {
     if (stopped) return;
     stopped = true;
@@ -51,6 +49,10 @@ function observeAppearance(onChange, onRemoved) {
         return;
       }
       if (!installed()) return;
+      if (checkUpdate) {
+        checkUpdate = false;
+        try { onUpdate(); } catch { /* 资源缺失时继续使用原界面，仍处理同批偏好变更。 */ }
+      }
       onChange(appearance.readPreferences(JSON.parse(readOwned(file))));
     } catch {
       // 未保存时保留默认外观。遇到缺失或损坏的偏好，保留上次成功应用的样式。
@@ -58,7 +60,9 @@ function observeAppearance(onChange, onRemoved) {
   }
   try {
     watcher = fs.watch(base, { persistent: false }, (_, filename) => {
-      if (stopped || (filename && filename !== '外观.json' && filename !== '.owner')) return;
+      if (stopped) return;
+      if (!filename || filename === '.ui-ready' || filename === '.plugin-paused') checkUpdate = true;
+      else if (filename !== '外观.json' && filename !== '.owner') return;
       clearTimeout(timeout);
       timeout = setTimeout(load, 80);
     });
@@ -121,17 +125,8 @@ function runSession(name) {
     process.send(result, () => {});
   }
   if (!['ChatGPT', 'Codex'].includes(name)) return notify({ error: '请从官方图标打开 Codex。' });
-  const release = sessionRelease();
-  const original = loadStylesheet();
-  const readAsset = file => fs.readFileSync(join(__dirname, file), 'utf8');
-  const toolbarCss = ['toolbar.css', 'palettes.css', 'curve.css'].map(readAsset).join('\n');
-  // 保留此会话启动时的组件快照，避免更新时混用两个版本的浮层代码。
-  const toolbarSource = [
-    '(() => {', ...scripts.map(readAsset),
-    'return (' + mountToolbar.toString() + ')(GlowAppearance, ' +
-      JSON.stringify(toolbarCss) + ', (' + mountPanel.toString() + '));',
-    '})()'
-  ].join('\n');
+  const signature = runtimeSignature();
+  let active = loadInterface(initialVersion()), latest = active;
   const executable = '/Applications/' + name + '.app/Contents/MacOS/' + name;
   const app = spawn(executable, ['--remote-debugging-pipe'], {
     stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe']
@@ -142,7 +137,26 @@ function runSession(name) {
   if (!output || !input) return;
   const pending = new Map(), attached = new Set(), sessions = new Map();
   let nextId = 0, closed = false;
-  let stylesheet = original, current = appearance.defaults, removed = false;
+  let current = appearance.defaults, removed = false;
+  function updateInterface() {
+    if (closed || removed) return;
+    const version = committedVersion();
+    if (!version) return;
+    if (version !== latest.version) {
+      if (runtimeSignature() !== signature) return;
+      const candidate = loadInterface(version);
+      if (committedVersion() !== version) return;
+      latest = candidate;
+    }
+    for (const [sid, state] of sessions) requestUpgrade(sid, state);
+  }
+  function requestUpgrade(sid, state) {
+    if (closed || removed || !state.controller || state.ui === latest) return;
+    void request('Runtime.callFunctionOn', {
+      objectId:state.controller, functionDeclaration:'function (info) { this.requestUpgrade(info); }',
+      arguments:[{ value:{ current:state.ui.version, ready:latest.version } }], silent:true
+    }, sid).catch(() => {});
+  }
   function setAppearance(settings, source) {
     if (closed || removed) return;
     // 只在保存的速度发生变化时通知其他窗口，不为曲线重写整张样式表。
@@ -155,16 +169,15 @@ function runSession(name) {
         }, sid).catch(() => {});
       }
     }
+    const changed = appearance.differs(settings, { ...current, speed:settings.speed });
     current = settings;
-    const next = appearance.stylesheet(original, settings);
-    if (next === stylesheet) return;
-    stylesheet = next;
+    if (!changed) return;
     for (const sid of sessions.keys()) if (sid !== source) void apply(sid);
     // 发起调整的窗口写入正式样式后再撤掉预览，防止短暂跳回旧色。
     if (source) return apply(source);
   }
   // 插件卸载清理最后移除安装标记，所有已连接窗口随之撤回样式和按钮。
-  const stopWatching = observeAppearance(setAppearance, deactivate);
+  const stopWatching = observeInstallation(setAppearance, deactivate, updateInterface);
 
   function close() {
     if (closed) return;
@@ -240,12 +253,13 @@ function runSession(name) {
   // 只接收本机浮层的固定操作，不把文件、命令或调试接口暴露给页面。
   async function toolbarAction(event, sid) {
     if (removed) return { removed: true };
+    const version = sessions.get(sid).ui.version;
     switch (event?.kind) {
       case 'mounted':
         notify({ message: styled + '右上角流光入口已就绪。' });
-        return { settings: current, release: release() };
+        return { settings: current, release: sessionRelease(version) };
       case 'read':
-        return { settings: current, release: release(), ...paletteState() };
+        return { settings: current, release: sessionRelease(version), ...paletteState() };
       case 'palette':
         return { result: controls.changePalette(event.action) };
       case 'save': {
@@ -258,7 +272,7 @@ function runSession(name) {
         const { installed, enabled, running } = await controls.manage(null);
         const status = !installed || !enabled ? '下次打开时不会自动加载' :
           running ? '运行正常' : '自动加载暂不可用';
-        return { status, release: release(installed && enabled && running), ...paletteState() };
+        return { status, release: sessionRelease(version, installed && enabled && running), ...paletteState() };
       }
       default:
         throw new Error('未知的流光操作。');
@@ -269,10 +283,60 @@ function runSession(name) {
     const objectId = state.controller;
     if (!objectId) return;
     state.controller = null;
+    await disposeController(sid, objectId);
+  }
+  async function disposeController(sid, objectId) {
     await request('Runtime.callFunctionOn', {
       objectId, functionDeclaration: 'function () { this.dispose(); }'
     }, sid).catch(() => {});
     await request('Runtime.releaseObject', { objectId }, sid).catch(() => {});
+  }
+
+  // 同一文档只写一张样式表。写入期间若配色又变化，继续应用最新选择。
+  async function writeStyle(sid, state, key, ui) {
+    while (!closed && !removed && sessions.get(sid) === state && state.loading === key) {
+      const text = appearance.stylesheet(ui.css, current);
+      if (state.text === text) return true;
+      // 写入超时时也要允许恢复原样式，不能把上一次确认的内容当作当前内容。
+      state.text = null;
+      state.writing = request('CSS.setStyleSheetText', { styleSheetId:state.sheet, text }, sid);
+      await state.writing;
+      if (state.loading === key) state.text = text;
+    }
+    return false;
+  }
+
+  // 沿用原有的 next() 消息循环，旧控件确认空闲后才交接。失败时恢复该窗口的样式。
+  async function upgrade(sid, state, key, live) {
+    const candidate = latest;
+    if (candidate === state.ui || committedVersion() !== candidate.version) return;
+    if (state.loading) {
+      state.upgradePending = true;
+      return;
+    }
+    state.loading = key;
+    const objectId = state.controller;
+    try {
+      if (!await writeStyle(sid, state, key, candidate) || !live() ||
+          candidate !== latest || committedVersion() !== candidate.version) return;
+      const { result, exceptionDetails } = await request('Runtime.callFunctionOn', {
+        objectId, functionDeclaration:'function () { return this.replace(' + candidate.factory + '); }',
+        silent:true
+      }, sid);
+      if (exceptionDetails || !result?.objectId) return;
+      if (!live()) return void disposeController(sid, result.objectId);
+      state.controller = result.objectId;
+      state.ui = candidate;
+      // 后续窗口只直接加载至少成功交接过一次的资源。
+      if (latest === candidate) active = candidate;
+      void request('Runtime.releaseObject', { objectId }, sid).catch(() => {});
+      requestUpgrade(sid, state);
+    } finally {
+      if (state.loading === key) {
+        try { await writeStyle(sid, state, key, state.ui); }
+        finally { if (state.loading === key) state.loading = null; }
+      }
+    }
   }
 
   // 每个主文档只挂一个独立的工具栏控件。等待用户点击时没有定时器或轮询。
@@ -285,20 +349,26 @@ function runSession(name) {
       if (!live()) return;
       const { result, exceptionDetails } = await request('Runtime.evaluate', {
         contextId: world.executionContextId,
-        expression: toolbarSource,
+        expression: state.ui.factory + '()',
         silent: true
       }, sid);
-      if (!live() || exceptionDetails || !result?.objectId) throw new Error('浮层未初始化');
-      const objectId = result.objectId;
-      state.controller = objectId;
+      if (exceptionDetails || !result?.objectId) throw new Error('浮层未初始化');
+      if (!live()) return void disposeController(sid, result.objectId);
+      state.controller = result.objectId;
+      requestUpgrade(sid, state);
       let reply = { speed:current.speed };
       while (live()) {
         const next = await request('Runtime.callFunctionOn', {
-          objectId, functionDeclaration: 'function (reply) { return this.next(reply); }',
+          objectId:state.controller, functionDeclaration: 'function (reply) { return this.next(reply); }',
           arguments: [{ value: reply }], returnByValue: true, awaitPromise: true, silent: true
         }, sid, true);
         if (!live()) return;
         if (next.exceptionDetails || !next.result?.value) throw new Error('浮层连接中断');
+        if (next.result.value.kind === 'upgrade') {
+          await upgrade(sid, state, key, live).catch(() => {});
+          reply = { speed:current.speed, release:sessionRelease(state.ui.version) };
+          continue;
+        }
         try { reply = await toolbarAction(next.result.value, sid); }
         catch (error) {
           reply = { error: next.result.value.kind === 'status' ? '刷新失败，请重试' : error.message || '操作未完成。' };
@@ -326,7 +396,8 @@ function runSession(name) {
       const { id, loaderId, url } = frameTree.frame;
       if (removed || !isApp(url) || !sessions.has(sid)) return;
       const key = id + '/' + loaderId;
-      if (state.loading === key || (state.frame === key && state.text === stylesheet)) return;
+      if (state.loading === key || (state.frame === key &&
+          state.text === appearance.stylesheet(state.ui.css, current))) return;
       state.loading = key;
       try {
         // 同一文档只建一张样式表。快速连续保存时，串行写入最后一次选择。
@@ -334,25 +405,26 @@ function runSession(name) {
           const { styleSheetId } = await request('CSS.createStyleSheet', { frameId: id, force: true }, sid);
           if (removed || state.loading !== key || !sessions.has(sid)) return;
           state.frame = key;
+          state.ui = active;
           state.sheet = styleSheetId;
           state.text = null;
           state.retries = 0;
           state.controller = null;
         }
-        while (state.text !== stylesheet) {
-          const text = stylesheet;
-          state.writing = request('CSS.setStyleSheetText', { styleSheetId: state.sheet, text }, sid);
-          await state.writing;
-          if (removed || state.loading !== key || !sessions.has(sid)) return;
-          state.text = text;
-        }
+        if (!await writeStyle(sid, state, key, state.ui)) return;
         if (!frameTree.frame.parentId) void attachToolbar(sid, state, id, key);
         // 标题栏略晚于页面加载。入口迟到或当前页面没有标题栏时，仅确认已收到样式。
         if (!reported && !fallbackReport) {
           fallbackReport = setTimeout(() => notify({ message: styled + '启动时未确认右上角入口。' }), 4500);
         }
       } finally {
-        if (state.loading === key) state.loading = null;
+        if (state.loading === key) {
+          state.loading = null;
+          if (state.upgradePending) {
+            state.upgradePending = false;
+            requestUpgrade(sid, state);
+          }
+        }
       }
     } catch {
       // 导航可能让当前样式表失效。稍后重试，下一次加载也会独立触发。

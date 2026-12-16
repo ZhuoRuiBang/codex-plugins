@@ -34,7 +34,7 @@ runtime=(watch.js launch.zsh glow.cjs resident.zsh
          effects.cjs composer-glow.css flow.css flow.js charge.css charge.js flight.js send.js
          toolbar.js toolbar.css panel.js palettes.js palettes.css curve.js curve.css)
 legacy="$base/启动流光.command"
-managed_files=("${legacy:t}" ready.pid 状态.txt 外观.json 自定义配色.json .plugin-paused .plugin-owner "${runtime[@]}")
+managed_files=("${legacy:t}" ready.pid 状态.txt 外观.json 自定义配色.json .plugin-paused .plugin-owner .ui-ready "${runtime[@]}")
 ready="$base/ready.pid"
 stateFile="$base/状态.txt"
 owned_file() { [[ -f "$1" && ! -L "$1" && -O "$1" ]]; }
@@ -334,10 +334,21 @@ for target in "${targets[@]}"; do
     updates+=("$target")
   fi
 done
-if (( loaded && ! ${#updates} )) && pid=$(ready_pid); then
-  if (( ! sync_only )) && owned_file "$paused"; then unlink "$paused"; fi
+# .plugin-owner 在换文件时就会变更。只在监听器确认就绪、回滚点全部通过后通知窗口。
+commit_ui() {
+  print -r -- "$plugin_version" > "$stage/new/.ui-ready"
   retire_legacy_launcher
-  print "流光常驻已开启，监听进程 PID $pid。"
+  if (( ! sync_only )) && owned_file "$paused"; then
+    cp -p "$paused" "$stage/old/${paused:t}"
+    changed+=("$paused")
+    unlink "$paused"
+  fi
+  mv -f "$stage/new/.ui-ready" "$base/.ui-ready"
+  # 提交后即使调用方已断开，也不因输出失败回滚运行文件。
+  print -r -- "$1" || true
+}
+if (( loaded && ! ${#updates} )) && pid=$(ready_pid); then
+  commit_ui "流光常驻已开启，监听进程 PID $pid。"
   exit 0
 fi
 if (( loaded )); then
@@ -360,9 +371,7 @@ for (( i = 0; i < 32; ++i )); do
   if pid=$(ready_pid); then
     sleep 1
     if [[ "$(ready_pid)" == "$pid" ]]; then
-      if (( ! sync_only )) && owned_file "$paused"; then unlink "$paused"; fi
-      retire_legacy_launcher
-      print "已开启流光常驻，监听进程 PID $pid。以后登录 Mac 时会自动恢复监听。"
+      commit_ui "已开启流光常驻，监听进程 PID $pid。以后登录 Mac 时会自动恢复监听。"
       exit 0
     fi
   fi

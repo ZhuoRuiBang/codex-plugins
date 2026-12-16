@@ -1,11 +1,11 @@
 'use strict';
 
 // 在应用主文档的独立环境里运行。按钮、浮层和动效随会话一并清理。
-module.exports = function mountToolbar(appearance, css, mountPanel) {
+module.exports = function mountToolbar(appearance, css, mountPanel, replacing) {
   if (window !== window.top || !location.href.startsWith('app://-/')) return null;
   const tag = 'data-composer-glow-tool';
   const previous = document.querySelector('[' + tag + ']');
-  if (previous) return null;
+  if (previous && previous !== replacing) return null;
   const host = document.createElement('div');
   host.setAttribute(tag, '');
   host.className = 'pointer-events-auto flex shrink-0 items-center no-drag';
@@ -22,8 +22,7 @@ module.exports = function mountToolbar(appearance, css, mountPanel) {
   }
 
   const preview = new CSSStyleSheet();
-  const flow = watchGlowFlow(appearance);
-  const sending = watchGlowSend(appearance, flow);
+  let upgradeRequested = false;
   function setSpeed(speed) {
     saved = { ...saved, speed };
     // 其他窗口或对话刚改过速度。优先保留本窗口正在拖动、等待保存的点。
@@ -70,6 +69,38 @@ module.exports = function mountToolbar(appearance, css, mountPanel) {
   let mounted = false, refreshQueued = false, saveTimer = 0, noteTimer = 0;
   const isOpen = () => panel.matches(':popover-open');
   const differs = value => appearance.differs(draft, value);
+  // 复用现有消息通道。等浮层和一次性动效空闲，不等任务结束，也不要求清空草稿。
+  function canUpgrade() {
+    return !stopped && !isOpen() && !pending && !saveTimer && !paletteRequest &&
+      !edited.size && !differs(saved) && !sending.busy;
+  }
+  function offerUpgrade() {
+    if (!upgradeRequested || !deliver || !canUpgrade()) return;
+    upgradeRequested = false;
+    trigger.disabled = true;
+    const send = deliver;
+    deliver = null;
+    send({ kind:'upgrade' });
+  }
+  function requestUpgrade(info) {
+    upgradeRequested = true;
+    updateRelease(info, true);
+    offerUpgrade();
+  }
+  function replace(create) {
+    // 消息往返期间可能又开始输入。新控件在脱离文档时初始化成功后再释放旧控件。
+    if (!canUpgrade()) {
+      upgradeRequested = true;
+      return null;
+    }
+    const replacement = create(host);
+    if (!['next','setSpeed','requestUpgrade','replace','dispose'].every(key => typeof replacement?.[key] === 'function')) {
+      replacement?.dispose?.();
+      return null;
+    }
+    dispose();
+    return replacement;
+  }
   function render(message = '') {
     renderInputs(draft, busy);
     reset.disabled = busy || !!paletteRequest || !differs(appearance.defaults);
@@ -140,10 +171,11 @@ module.exports = function mountToolbar(appearance, css, mountPanel) {
         // 连接端明确开始接收操作后才挂载，避免初始化中途卸载留下孤立的按钮。
         window.addEventListener('resize', schedule);
         schedule();
+        offerUpgrade();
         return;
       }
       trigger.disabled = false;
-      if (reply?.release) updateRelease(reply.release);
+      if (reply?.release) updateRelease(reply.release, upgradeRequested);
       if (reply?.palettes) picker.setList(reply.palettes);
       if (reply?.paletteError) picker.showError(reply.paletteError);
       let message = '';
@@ -177,6 +209,7 @@ module.exports = function mountToolbar(appearance, css, mountPanel) {
         draft = saved;
       } else if (reply?.error) alert.textContent = reply.error;
       pump(message);
+      offerUpgrade();
     });
   }
   function place() {
@@ -202,6 +235,7 @@ module.exports = function mountToolbar(appearance, css, mountPanel) {
       if (deliver && !pending && !saveTimer && !differs(saved)) submit({ kind:'read' });
     }
   });
+  panel.addEventListener('toggle', offerUpgrade);
   panel.addEventListener('keydown', e => {
     if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault();
@@ -312,5 +346,10 @@ module.exports = function mountToolbar(appearance, css, mountPanel) {
     if (isOpen()) panel.hidePopover();
     host.remove();
   }
-  return { next, setSpeed, dispose };
+  // 其他组件初始化成功后，再接管文档上的动效事件。
+  const flow = watchGlowFlow(appearance, offerUpgrade);
+  let sending;
+  try { sending = watchGlowSend(appearance, flow, document, { idle:offerUpgrade }); }
+  catch (error) { flow.dispose(); throw error; }
+  return { next, setSpeed, requestUpgrade, replace, dispose };
 };

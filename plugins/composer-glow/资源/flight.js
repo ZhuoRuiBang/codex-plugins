@@ -2,7 +2,7 @@
 
 // 直接沿用蓄力演示的 launch，只有起止节点、取色、滚动跟随和清理交给插件。
 function launchGlowFlight(source, getBubble, count, palette, arrive, done, factor=1) {
-  const bubble=getBubble();
+  const { target:bubble, rect:card }=getBubble();
   const canvas=document.createElement('canvas');
   canvas.className='cg-flight';
   canvas.setAttribute('aria-hidden','true');
@@ -20,22 +20,21 @@ function launchGlowFlight(source, getBubble, count, palette, arrive, done, facto
   }
   const clamp=v=>Math.max(0,Math.min(1,v));
   const intensity=count=>2/Math.PI*Math.atan(Math.sqrt(count/14));
-  const settings={strength:120};
   const q=intensity(count);
-  const card=bubble.getBoundingClientRect(), scene=bubble.closest('[data-cg-scene]');
-  // 演示直接使用原画布边界；真实窗口中消息可能不靠右，确保画布覆盖按钮和气泡。
-  const rect=scene ? scene.getBoundingClientRect() : {
-    top:card.bottom-53, right:Math.max(card.right,source.right+20)
-  };
-  const height=Math.floor(source.top-rect.top), cy=height-1, endY=card.bottom-rect.top;
+  const amount=q*1.2, span=Math.min(card.width*.44,38+32*amount);
+  // 只覆盖实际轨迹。弧线最多横移 8px，粒子偏移不超过 41px，命中闪光会扩展到 1.5 倍。
+  const start=source.left+source.width/2, end=card.left+card.width/2;
+  const pad=Math.max(52,Math.ceil(span*1.5)+2);
+  const left=Math.floor(Math.min(start-52,end-pad)), top=card.bottom-30;
+  const width=Math.ceil(Math.max(start+52,end+pad)-left);
+  const height=Math.floor(source.top-top), cy=height-1, endY=card.bottom-top;
   if (!ctx || cy<=endY) {
-    frame=requestAnimationFrame(()=>{ arrive(); stop(); });
+    frame=requestAnimationFrame(now=>{ arrive(now); stop(); });
     return stop;
   }
-  const width=Math.ceil((scene ? card.width : rect.right-Math.min(card.left,source.left-20))+20);
-  const scale=Math.min(3,Math.max(2,Math.ceil((devicePixelRatio || 1)*1.5)),
+  const scale=Math.min(2,Math.max(1,devicePixelRatio || 1),
     Math.sqrt(1400000/(width*height)),4096/Math.max(width,height));
-  const left=rect.right+8-width, x=source.left+source.width/2-left, endX=card.left+card.width/2-left;
+  const x=start-left, endX=end-left;
   const travel=cy-endY;
   const pathX=p=>x+(endX-x)*p*p*(2.55-1.55*p)+128*p*p*(1-p)*(1-p);
   const pathY=p=>cy-travel*p;
@@ -73,15 +72,15 @@ function launchGlowFlight(source, getBubble, count, palette, arrive, done, facto
   canvas.width=Math.ceil(width*scale);
   canvas.height=Math.ceil(height*scale);
   Object.assign(canvas.style, {
-    position:'fixed', left:left+'px', top:rect.top+'px', width:width+'px', height:height+'px',
+    position:'fixed', left:left+'px', top:top+'px', width:width+'px', height:height+'px',
     pointerEvents:'none', zIndex:'2147483645', maxWidth:'none', maxHeight:'none', contain:'strict'
   });
   document.body.append(canvas);
   ctx.scale(canvas.width/width,canvas.height/height);
   const { first:blue, second:violet, beam:indigo, center:white }=palette;
   const colors=[blue,violet,indigo,white];
-  const amount=q*settings.strength/100;
   const trail=(34+80*amount+42*Math.log2(1+count/24))/launchRate;
+  const tailEnd=Math.max(trail,155/launchRate);
   const fade=flight+Math.max(335,trail);
   const lead=flight*.62, settle=340, duration=lead+settle;
   reveal=bubble.animate([
@@ -107,19 +106,18 @@ function launchGlowFlight(source, getBubble, count, palette, arrive, done, facto
   }
   function scatter(ms) {
     const t=clamp(ms/335), energy=1-t;
-    const span=Math.min(card.width*.44,38+32*amount);
     flare(0,0,span*(.5+t),12+10*t,violet,.88*energy*energy);
     flare(0,0,span,5,blue,energy*energy);
     flare(0,0,20,9,white,1-clamp(ms/130));
     ctx.lineCap='round';
     const n=10+Math.round(amount*8);
+    const p=1-energy**3, tail=Math.max(0,p-.29*energy);
+    ctx.globalAlpha=energy**1.45;
     for (let i=0;i<n;i++) {
       const theta=(i+.35)*Math.PI/n;
       const power=.55+((i*7)%13)/27;
       const dx=Math.cos(theta)*span*power, dy=Math.sin(theta)*(20+21*amount)*power;
-      const p=1-energy**3, tail=Math.max(0,p-.29*energy);
       ctx.strokeStyle=i%3===0?white:dx<0?blue:violet;
-      ctx.globalAlpha=energy**1.45;
       ctx.lineWidth=i%3===0?1.75:1.15;
       ctx.beginPath();
       ctx.moveTo(dx*tail,dy*tail+5*t*t);
@@ -127,18 +125,18 @@ function launchGlowFlight(source, getBubble, count, palette, arrive, done, facto
       ctx.stroke();
     }
   }
-  function ribbon(head,tail,half,ink,alpha,bend=0) {
-    if (head<=tail || alpha<=0) return;
+  // 四层光束共用中线和宽度曲线，每帧只采样一次，保留原来的 24 段曲线。
+  const steps=24, xs=new Float64Array(steps+1), ys=new Float64Array(steps+1);
+  const shape=Float64Array.from(xs,(_,i)=>Math.sin(i/steps*Math.PI)*(1.2-.85*i/steps));
+  function ribbon(half,ink,alpha,bend=0) {
     ctx.globalAlpha=clamp(alpha);ctx.fillStyle=ink;
     ctx.beginPath();
-    ctx.moveTo(pathX(head),pathY(head));
-    const steps=24;
+    ctx.moveTo(xs[0],ys[0]);
     for (const side of [-1,1]) {
       let prevX,prevY;
       for (let i=1;i<=steps;i++) {
-        const k=side<0?i/steps:1-i/steps, p=head+(tail-head)*k;
-        const envelope=Math.sin(k*Math.PI)*(1.2-.85*k);
-        const x=pathX(p)+envelope*(bend+side*half), y=pathY(p);
+        const k=side<0?i:steps-i;
+        const x=xs[k]+shape[k]*(bend+side*half), y=ys[k];
         if (i>1) ctx.quadraticCurveTo(prevX,prevY,(prevX+x)/2,(prevY+y)/2);
         prevX=x; prevY=y;
       }
@@ -151,7 +149,7 @@ function launchGlowFlight(source, getBubble, count, palette, arrive, done, facto
     lag:((i*17)%89)/launchRate, span:.34+((i*29)%57)/100,
     ink:colors[i%4], size:i%3===0?1.9:1.1
   }));
-  let last, t=0, shiftX=0, shiftY=0, delivered=false, dirtyHeight=height;
+  let last, t=0, shiftX=0, shiftY=0, delivered=false, impactOnly=false;
   function advance(dt,dx,dy) {
     const moveX=dx-shiftX, moveY=dy-shiftY;
     if (t>=flight || Math.hypot(moveX,moveY)<.01) {
@@ -171,26 +169,26 @@ function launchGlowFlight(source, getBubble, count, palette, arrive, done, facto
   }
   function paint(now) {
     if (stopped || document.hidden) return stop();
-    const target=getBubble();
-    if (!target || target.closest('[data-codex-inactive-chat-pane], [inert], [aria-hidden="true"]')) return stop();
-    const live=target.getBoundingClientRect();
-    if (!live.width || !live.height || live.bottom<=0 || live.bottom>innerHeight ||
+    const live=getBubble(now)?.rect;
+    if (!live || live.bottom<=0 || live.bottom>innerHeight ||
         live.right<=0 || live.left>=innerWidth) return stop();
     // 宿主提交消息时可能有一帧长布局，不把首次绘制前的等待算进飞行时间。
     const dt=last==null?0:Math.max(0,now-last)/factor;
     last=now;
     advance(dt,live.left+live.width/2-(left+endX),live.bottom-card.bottom);
     const sinceImpact=t-flight;
+    if (!delivered) {
+      reveal.currentTime=t*factor;
+      if (sinceImpact>=0) { delivered=true; reveal.play(); arrive(now); }
+    }
+    if (t>=fade) return stop();
     if (shiftX || shiftY || canvas.style.transform) {
       canvas.style.transform='translate('+shiftX+'px,'+shiftY+'px)';
     }
-    if (!delivered) {
-      reveal.currentTime=t*factor;
-      if (sinceImpact>=0) { delivered=true; reveal.play(); arrive(); }
-    }
-    if (t>=fade) return stop();
-    ctx.clearRect(0,0,width,dirtyHeight);
-    if (sinceImpact<Math.max(trail,155/launchRate)) {
+    // 尾迹消失的第一帧仍清除整条轨迹，之后只清命中点周围。
+    if (impactOnly) ctx.clearRect(endX-pad,0,2*pad,endY+58);
+    else ctx.clearRect(0,0,width,height);
+    if (sinceImpact<tailEnd) {
       // 用过去的位置画拖尾，速度越快，光束越长。撞击当帧交给卡片分流。
       const a=positionAt(t), hx=pathX(a), y=pathY(a);
       const tail=positionAt(t-trail);
@@ -205,10 +203,17 @@ function launchGlowFlight(source, getBubble, count, palette, arrive, done, facto
         ctx.beginPath();ctx.moveTo(px,py);ctx.lineTo(px+pathX(prev)-pathX(p)-s.dx*.08,pathY(prev));ctx.stroke();
       }
       const half=(3+7*amount)*1.2;
-      ribbon(a,tail,half*2.3,indigo,.12*dissolve);
-      ribbon(a,tail,half*1.42,violet,.67*dissolve,5*amount);
-      ribbon(a,tail,half,blue,.98*dissolve,-4*amount);
-      ribbon(a,tail,half*.42,white,dissolve);
+      if (a>tail && dissolve>0) {
+        for (let i=0;i<=steps;i++) {
+          const p=a+(tail-a)*i/steps;
+          xs[i]=pathX(p);
+          ys[i]=pathY(p);
+        }
+        ribbon(half*2.3,indigo,.12*dissolve);
+        ribbon(half*1.42,violet,.67*dissolve,5*amount);
+        ribbon(half,blue,.98*dissolve,-4*amount);
+        ribbon(half*.42,white,dissolve);
+      }
       const core=clamp((cy-y)/24)*(1-clamp(sinceImpact/60));
       flare(hx,y,half*2,half*2,blue,.85*core);
       flare(hx,y,half*.95,half,white,core);
@@ -218,7 +223,7 @@ function launchGlowFlight(source, getBubble, count, palette, arrive, done, facto
       ctx.strokeStyle=white;ctx.lineWidth=2.1;ctx.globalAlpha=1-clamp((a-.65)/.35);ctx.lineJoin='round';
       ctx.beginPath();ctx.moveTo(-5,1);ctx.lineTo(0,-5);ctx.lineTo(5,1);ctx.stroke();
       ctx.restore();
-    } else dirtyHeight=Math.ceil(endY+58);
+    } else impactOnly=true;
     if (delivered && sinceImpact<335) {
       ctx.save();
       ctx.translate(endX,endY);
