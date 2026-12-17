@@ -1,6 +1,6 @@
 'use strict';
 
-// 仅供常驻启动器在重开前调用。任何检查失败都交还给启动器使用本机版本。
+// 启动和浮层共享只读查询。仅直接运行此脚本时才进入更新流程。
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
 const { homedir } = require('node:os');
@@ -15,10 +15,6 @@ const source = join(market, 'plugins/composer-glow');
 const cache = join(codex, 'plugins/cache/glow-local/composer-glow');
 const repo = 'https://github.com/ZhuoRuiBang/codex-plugins.git';
 const id = 'composer-glow@glow-local';
-const env = {
-  ...process.env, PATH:'/usr/bin:/bin:/usr/sbin:/sbin', CODEX_HOME:codex,
-  GIT_TERMINAL_PROMPT:'0', GIT_ASKPASS:'/usr/bin/false', GIT_HTTP_LOW_SPEED_LIMIT:'1', GIT_HTTP_LOW_SPEED_TIME:'5'
-};
 
 function read(file, limit = 16384) {
   const stat = safeFile(file);
@@ -59,6 +55,10 @@ function stableMarket() {
 // 一旦超时，本次启动不再接着执行下一步，也不强制中断安装器的回滚。
 function run(command, args, timeout, write = false) {
   return new Promise((resolve, reject) => {
+    const env = {
+      ...process.env, PATH:'/usr/bin:/bin:/usr/sbin:/sbin', CODEX_HOME:codex,
+      GIT_TERMINAL_PROMPT:'0', GIT_ASKPASS:'/usr/bin/false', GIT_HTTP_LOW_SPEED_LIMIT:'1', GIT_HTTP_LOW_SPEED_TIME:'5'
+    };
     const child = spawn(command, args, {
       cwd:home, env, detached:true, stdio:['ignore', write ? 'ignore' : 'pipe', 'ignore']
     });
@@ -81,6 +81,22 @@ function run(command, args, timeout, write = false) {
       else reject(new Error());
     });
   });
+}
+
+// publish.zsh 同时发布 main 和版本分支。一次只读请求即可定位稳定版，
+// 不用下载仓库，也不会把独立的预览分支或未同步的市场缓存当成最新版本。
+async function latestStable() {
+  const refs = await run('/usr/bin/git', [
+    'ls-remote', '--exit-code', '--refs', repo, 'refs/heads/main', 'refs/heads/v*'
+  ], 5000);
+  const main = /^([0-9a-f]{40})\s+refs\/heads\/main$/m.exec(refs)?.[1];
+  const versions = [];
+  for (const line of refs.split('\n')) {
+    const entry = /^([0-9a-f]{40})\s+refs\/heads\/v(\d{1,9}\.\d{1,9}\.\d{1,9})$/.exec(line);
+    if (entry && entry[1] === main) versions.push(entry[2]);
+  }
+  if (versions.length !== 1) throw new Error('无法确定稳定版。');
+  return versions[0];
 }
 
 async function update(target, cachedOnly) {
@@ -142,4 +158,7 @@ async function update(target, cachedOnly) {
   await run('/bin/zsh', ['-f', installer, 'plugin-sync'], 10000, true);
 }
 
-update(process.argv[2], process.argv[3] === '--cached').catch(() => { process.exitCode = 1; });
+if (require.main === module) {
+  update(process.argv[2], process.argv[3] === '--cached').catch(() => { process.exitCode = 1; });
+}
+module.exports = { latestStable, newer };

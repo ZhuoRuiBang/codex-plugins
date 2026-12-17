@@ -8,6 +8,7 @@ const controls = require('./controls.cjs');
 const { safeFile } = require('./preferences.cjs');
 const { loadInterface, runtimeSignature } = require('./effects.cjs');
 const { initialVersion, sessionRelease, committedVersion } = require('./release.cjs');
+const { latestStable, newer } = require('./startup.cjs');
 
 // 监听目录才能收到原子替换后的文件事件。只读取已安装的、有可信标记的配置。
 function observeInstallation(onChange, onRemoved, onUpdate, client) {
@@ -299,6 +300,22 @@ function runSession(name) {
     try { return { palettes: controls.readPalettes() }; }
     catch (error) { return { paletteError: error.message }; }
   }
+  // 多个窗口共享正在进行的查询。立即归还消息通道，保存设置不用等 Git。
+  let checking;
+  async function checkVersion(sid, state, objectId, token) {
+    checking ??= latestStable().catch(() => null).finally(() => { checking = null; });
+    const version = await checking;
+    if (removed || closed || sessions.get(sid) !== state || state.controller !== objectId) return;
+    const current = state.ui.version;
+    const info = version && {
+      version, message: version === current ? '已是最新版' :
+        newer(version, current) ? '发现新版 v' + version : '稳定版 v' + version
+    };
+    await request('Runtime.callFunctionOn', {
+      objectId, functionDeclaration:'function (token, info, release) { this.versionResult(token, info, release); }',
+      arguments:[{ value:token }, { value:info }, { value:sessionRelease(current) }], silent:true
+    }, sid);
+  }
   // 只接收本机浮层的固定操作，不把文件、命令或调试接口暴露给页面。
   async function toolbarAction(event, sid) {
     if (removed) return { removed: true };
@@ -309,6 +326,12 @@ function runSession(name) {
         return { settings: current, release: sessionRelease(version) };
       case 'read':
         return { settings: current, release: sessionRelease(version), ...paletteState() };
+      case 'checkVersion': {
+        const state = sessions.get(sid);
+        if (!Number.isSafeInteger(event.token)) throw new Error('版本检查请求无效。');
+        void checkVersion(sid, state, state.controller, event.token).catch(() => {});
+        return {};
+      }
       case 'palette':
         return { result: controls.changePalette(event.action) };
       case 'save': {

@@ -47,6 +47,22 @@ module.exports = function mountToolbar(appearance, css, replacing) {
     refreshQueued = true;
     flush();
   }
+  let checkQueued = false, checkToken = 0, checkTimer = 0;
+  function onCheck() {
+    checkQueued = true;
+    flush();
+  }
+  function versionResult(token, info, local) {
+    if (stopped || token !== checkToken || !checkTimer) return;
+    clearTimeout(checkTimer);
+    checkTimer = 0;
+    if (local) {
+      release = local;
+      controls.updateRelease(release, upgradeRequested);
+    }
+    controls.showVersion(info);
+    if (!isOpen()) controls.clearResult();
+  }
 
   let upgradeRequested = false;
   function setSpeed(speed) {
@@ -178,6 +194,13 @@ module.exports = function mountToolbar(appearance, css, replacing) {
         refreshQueued = false;
         return submit({ kind:'status' });
       }
+      if (checkQueued) {
+        checkQueued = false;
+        const token = ++checkToken;
+        // Git 自身限时 5 秒。若回传中断，仍允许再次点击。
+        checkTimer = setTimeout(() => versionResult(token, null), 7000);
+        return submit({ kind:'checkVersion', token });
+      }
     }
     render(message);
   }
@@ -213,7 +236,7 @@ module.exports = function mountToolbar(appearance, css, replacing) {
           panel.replaceChildren();
           style.replaceSync(css + '\n' + extraCss);
           controls = mountPanel(panel, appearance, {
-            edit, flush, onRefresh, preview:previewPair, change:changePalette, svg, arc
+            edit, flush, onRefresh, onCheck, preview:previewPair, change:changePalette, svg, arc
           });
         } catch {
           // 设置加载失败只影响浮层。保留动效和消息通道，允许再次打开时重试。
@@ -249,6 +272,8 @@ module.exports = function mountToolbar(appearance, css, replacing) {
           controls.alert.textContent = '未能保存，已恢复上次设置。请重新调整。';
           refreshQueued = false;
         }
+      } else if (last?.kind === 'checkVersion') {
+        if (reply?.error) versionResult(last.token, null);
       } else if (last?.kind === 'status') {
         if (reply?.status === '运行正常') message = reply.status;
         else controls.alert.textContent = reply?.status || '刷新失败，请重试。';
@@ -272,6 +297,7 @@ module.exports = function mountToolbar(appearance, css, replacing) {
   function closePanel() {
     if (controls) {
       controls.alert.textContent = '';
+      controls.clearResult();
       controls.picker.cancel();
     }
     if (saveTimer) flush();
@@ -409,6 +435,7 @@ module.exports = function mountToolbar(appearance, css, replacing) {
     cancelAnimationFrame(tick);
     clearTimeout(saveTimer);
     clearTimeout(noteTimer);
+    clearTimeout(checkTimer);
     clearPreview();
     trigger.disabled = true;
     trigger.hidden = true;
@@ -427,5 +454,5 @@ module.exports = function mountToolbar(appearance, css, replacing) {
       }
     });
   } catch (error) { flow.dispose(); throw error; }
-  return { next, setSpeed, refreshMotion:sending.refresh, requestUpgrade, replace, dispose };
+  return { next, setSpeed, refreshMotion:sending.refresh, requestUpgrade, versionResult, replace, dispose };
 };

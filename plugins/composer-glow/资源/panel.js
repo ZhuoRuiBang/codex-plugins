@@ -1,7 +1,7 @@
 'use strict';
 
 // 首次打开浮层时创建一次，后续编辑仍由工具栏的保存队列处理。
-module.exports = function mountPanel(panel, appearance, { edit, flush, onRefresh, preview, change, svg, arc }) {
+module.exports = function mountPanel(panel, appearance, { edit, flush, onRefresh, onCheck, preview, change, svg, arc }) {
   function element(parent, name, className, text) {
     const item = document.createElement(name);
     if (className) item.className = className;
@@ -23,7 +23,7 @@ module.exports = function mountPanel(panel, appearance, { edit, flush, onRefresh
   note.setAttribute('role', 'status');
   const reset = button(bar, '', '恢复默认', () => { picker.cancel(); edit(appearance.defaults); });
   const refresh = button(bar, 'icon', '', onRefresh);
-  refresh.title = '刷新状态';
+  refresh.title = '刷新本机状态';
   label(refresh, refresh.title);
   const icon = { width:16, height:16, viewBox:'0 0 20 20', fill:'none', 'aria-hidden':'true' };
   svg(svg(refresh, 'svg', icon), 'path', {
@@ -79,17 +79,43 @@ module.exports = function mountPanel(panel, appearance, { edit, flush, onRefresh
   const footer = div(panel, 'release');
   footer.hidden = true;
   const currentVersion = element(footer, 'span');
-  const nextVersion = element(footer, 'span', 'ready');
-  nextVersion.setAttribute('role', 'status');
+  const status = div(footer, 'versions');
+  status.setAttribute('role', 'status');
+  const nextVersion = div(status, 'ready');
+  const result = div(status, 'check-result');
+  const check = button(footer, 'check', '检查版本', () => {
+    if (check.disabled) return;
+    clearResult();
+    check.disabled = true;
+    check.textContent = '检查中…';
+    onCheck();
+  });
+  check.title = '查询 GitHub 上的最新稳定版，不会自动安装';
+  let prepared, notice = '';
+  function clearResult() {
+    result.textContent = '';
+    if (nextVersion.textContent !== notice) nextVersion.textContent = notice;
+  }
   function updateRelease({ current, ready }, pending = false) {
     footer.hidden = !current;
     currentVersion.textContent = current ? 'v' + current : '';
+    prepared = ready;
     const message = ready && ready !== current ? 'v' + ready + (pending ? ' 收起后更新' : ' 下次启动生效') : '';
-    if (nextVersion.textContent !== message) nextVersion.textContent = message;
+    if (notice !== message) {
+      notice = message;
+      clearResult();
+    }
+  }
+  function showVersion(info) {
+    check.disabled = false;
+    check.textContent = '检查版本';
+    result.classList.toggle('failed', !info);
+    if (info && info.version === prepared) nextVersion.textContent = '最新版 ' + notice;
+    else result.textContent = info ? info.message : '检查失败，请重试';
   }
 
   function renderInputs(draft, busy) {
     for (const update of inputs) update(draft, busy);
   }
-  return { note, alert, reset, refresh, picker, renderInputs, updateRelease };
+  return { note, alert, reset, refresh, picker, renderInputs, updateRelease, showVersion, clearResult };
 };

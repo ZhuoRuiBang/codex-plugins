@@ -53,9 +53,20 @@ input[type=range]{width:100%;accent-color:var(--accent);height:22px}
 .direction{width:66%}
 
 .release {
-  display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between;
-  margin-top:14px; padding-top:10px; border-top:1px solid var(--line); gap:4px 10px;
+  display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center;
+  margin:14px 0 -5px; padding-top:5px; border-top:1px solid var(--line); gap:8px;
   color:var(--dim); font-size:12px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere;
 }
-.release .ready { color:var(--ink) }
-.release .ready:empty { display:none }
+.release .versions { text-align:center; color:var(--ink) }
+.release .failed { color:var(--warn) }
+.release .check {
+  color:var(--accent); font-size:inherit; min-width:64px; padding:0 8px;
+  margin-right:-8px; white-space:nowrap;
+}
+.release .check:active:not(:disabled) { background:var(--track) }
+.release .check:disabled { color:var(--dim); opacity:1 }
+@media (max-width:300px) {
+  .release { grid-template-columns:1fr auto; row-gap:3px }
+  .release .versions { grid-area:2 / 1 / auto / -1; text-align:left }
+  .release .check { grid-area:1 / 2 }
+}
