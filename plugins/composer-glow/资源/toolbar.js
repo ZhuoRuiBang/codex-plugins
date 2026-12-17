@@ -452,6 +452,9 @@ module.exports = function mountToolbar(appearance, css, replacing) {
   try {
     sending = watchGlowSend(appearance, flow, document, {
       idle:offerUpgrade,
+      renderer(mode) {
+        trigger.title = mode === 'worker' ? '流光管理 · 上次发送使用独立线程' : '流光管理 · 上次发送使用兼容模式';
+      },
       previewMotion() {
         if (preview && document.adoptedStyleSheets.includes(preview)) return draft.mode === 'animated';
       }

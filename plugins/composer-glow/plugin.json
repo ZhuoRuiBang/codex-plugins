@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "composer-glow",
-  "version": "1.4.8",
+  "version": "1.4.9",
   "description": "在 macOS 版 Codex 中调整输入框流光，使用本机辅助程序显示动态边框和右上角设置浮层。",
   "keywords": [
     "Codex",

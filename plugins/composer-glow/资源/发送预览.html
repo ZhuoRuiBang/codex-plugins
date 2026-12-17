@@ -79,7 +79,7 @@
   <footer>
     <label><input type="checkbox" id="hold">持续流光</label>
     <label><input type="checkbox" id="reverse">逆时针</label>
-    <small>仅在本页播放，不会发送到对话</small>
+    <small><span id="renderer"></span>仅在本页播放，不会发送到对话</small>
   </footer>
 </main>
 <script src="appearance.js"></script>
@@ -98,7 +98,12 @@
   const flow = watchGlowFlow(GlowAppearance, end);
   flow.setSpeed(mint.speed);
   let playing = false, turn = 0;
-  const sending = watchGlowSend(GlowAppearance, flow, root, { idle:end });
+  const sending = watchGlowSend(GlowAppearance, flow, root, {
+    idle:end, worker:true,
+    renderer(mode) {
+      get('#renderer').textContent = mode === 'worker' ? '独立线程 · ' : '兼容模式 · ';
+    }
+  });
   function render() {
     const draft = !!editor.value.trim();
     const running = playing || hold.checked;

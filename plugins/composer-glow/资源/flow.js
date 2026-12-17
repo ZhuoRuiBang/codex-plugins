@@ -199,7 +199,7 @@ function watchGlowFlow(appearance, onIdle) {
   function stopPasses() {
     for (const entry of passes) entry.stop();
   }
-  function pass(getBubble, colors, impactTime) {
+  function pass(getBubble, colors, impactTime, elapsed = 0) {
     const entry = { stop };
     const light = document.createElement('div');
     light.className = 'cg-message-pass';
@@ -240,8 +240,11 @@ function watchGlowFlow(appearance, onIdle) {
           animation.effect.setKeyframes(keys);
           retime(animation, duration);
         } else {
+          // 主线程忙时，独立画布可能已经命中。绕边从同一时间轴继续。
+          if (elapsed >= duration) return stop();
           document.body.append(light);
           animation = light.animate(keys, { duration, easing:'linear' });
+          animation.startTime = impactTime - elapsed;
           entry.animation = animation;
           animation.onfinish = stop;
         }

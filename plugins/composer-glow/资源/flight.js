@@ -37,132 +37,48 @@ function makeGlowFlightShapes() {
   return { spikes,arcs,bends,rays,inner:intake(8,Math.PI/4),outer:intake(14,2.4) };
 }
 
-// 清稿后可以先在按钮上聚气。气泡就位后沿用同一张画布和同一份进度。
-function createGlowFlight(source, count, palette, previewFactor=1, intake) {
-  const factor=glowSendDurationFactor(previewFactor);
-  const canvas=document.createElement('canvas');
-  canvas.className='cg-flight';
-  canvas.setAttribute('aria-hidden','true');
+// 两条绘制路径共享同一个时间轴。页面只在落点改变时截取旧轨迹，余下路程重新定向。
+function glowFlightProgress(plan, now) {
+  if (now>=plan.hit) return 1;
+  return Math.max(0,(now-plan.at)/(plan.hit-plan.at));
+}
+
+// 只使用可传递的数据和 Canvas 2D 接口，无需在绘制帧里访问页面或等待消息。
+function createGlowPainter(canvas, { palette, q, initialRadius, gather, factor, absorbing, burstDuration }) {
   const ctx=canvas.getContext('2d');
-  let frame,timeout,reveal,hold,stopped=false, getBubble,arrive,done;
-  function releaseCanvas() {
-    if (!canvas.isConnected) return;
-    canvas.width=canvas.height=1;
-    canvas.remove();
-  }
-  function stop() {
-    if (stopped) return;
-    stopped=true;
-    cancelAnimationFrame(frame);
-    clearTimeout(timeout);
-    intake?.dispose();
-    hold?.cancel();
-    reveal?.cancel();
-    releaseCanvas();
-    done?.();
-  }
+  if (!ctx) throw new Error('无法创建流光画布');
   const clamp=v=>Math.max(0,Math.min(1,v));
   const smooth=v=>{ const u=clamp(v); return u*u*(3-2*u); };
-  // 按发送时的有效字数缩放：1 字取最小值，21 字达到增幅的一半，长文逐渐趋近上限。
-  const extra=Math.max(0,count-1);
-  const q=extra/(extra+20);
-  // 命中范围跟随字数变化。窄卡片限制横向扩散，避免碎光飞得太远。
-  let span=34+79*q;
-  const depth=20+26*q;
-  const burstDuration=250+186*q;
-  // 聚气和起飞共用按钮中心，避免发射点悬在按钮上方。
-  let x=source.left+source.width/2, cy=source.top+source.height/2;
-  let buttonRadius=Math.min(source.width,source.height)/2;
-  const radiusScale=1+.46*q, initialRadius=Math.min(15,buttonRadius)*radiusScale;
-  let radius=initialRadius, flight,lead,fade;
-  const widthScale=.4+.11*q;
-  const tailScale=.71+.13*q;
-  // 聚气后拉长为尾焰，命中时白芯先消散，外焰和电弧随后追上。
-  const gather=126+42*q, release=108+40*q;
-  // 输入时已有的光点继续向球心汇聚，和聚气同时播放，不再等一轮吸入。
-  const absorbing=intake?.absorb(source,gather*factor);
+  const depth=20+26*q, release=108+40*q;
+  const widthScale=.4+.11*q, tailScale=.71+.13*q;
+  const margin=72, tailLimit=9.6;
   const shapes=glowFlightShapes ??= makeGlowFlightShapes();
   const { spikes,arcs,bends }=shapes;
   const intakeRays=absorbing ? shapes.inner : shapes.outer;
   const pulses=new Float64Array(spikes.length);
   const knots=bends.map(()=>({}));
-  const durationFor=d=>Math.max(228,112+10.8*Math.sqrt(d)/(1+.12*q),d/2);
-  Object.assign(canvas.style, {
-    position:'fixed', left:'0', top:'0',
-    pointerEvents:'none', zIndex:'2147483645', maxWidth:'none', maxHeight:'none', contain:'strict'
-  });
-  // 画布只需装下同一帧的尾焰、电弧和碎光。长距离飞行、自动滚动时沿途移动复用。
-  const margin=72, tailLimit=9.6;
-  let w,h,maxWidth,maxHeight,pad;
-  function mount(endX,endY) {
-    pad=Math.max(margin,Math.ceil(span*1.5)+2);
-    if (canvas.isConnected) return;
-    // 尚无目标时按本条消息可能用到的尺寸分配，避免刚出按钮就扩容。
-    const r=endX==null ? 15*radiusScale : radius;
-    const maxTail=Math.ceil(tailLimit*r*1.22);
-    const edge=Math.max(margin,Math.ceil(4*r)+2), hitPad=Math.max(edge,pad);
-    maxWidth=Math.max(2*hitPad,maxTail+edge+hitPad)+2;
-    maxHeight=maxTail+2*edge+2;
-    const left=Math.floor(Math.min(x-edge,(endX ?? x)-hitPad));
-    const right=Math.ceil(Math.max(x+edge,(endX ?? x)+hitPad));
-    w=endX==null ? maxWidth : Math.min(maxWidth,right-left);
-    h=endY==null ? maxHeight : Math.min(maxHeight,Math.ceil(cy+edge)-Math.floor(endY-edge));
-    sizeCanvas();
-    position(endX==null ? Math.floor(x-w/2) : x>endX ? right-w : left,Math.ceil(cy+edge)-h);
-    document.body.append(canvas);
-  }
-  let minX, minY, clearX, clearY, clearW=0, clearH=0;
-  function sizeCanvas() {
-    const scale=Math.min(2,Math.max(1,devicePixelRatio || 1),
-      Math.sqrt(1400000/(w*h)),4096/Math.max(w,h));
-    canvas.width=Math.ceil(w*scale);
-    canvas.height=Math.ceil(h*scale);
-    canvas.style.width=w+'px';
-    canvas.style.height=h+'px';
-  }
-  function position(left,top) {
-    minX=left;
-    minY=top;
-    canvas.style.transform='translate('+left+'px,'+top+'px)';
+  let x,cy,buttonRadius,radius,span,pad,joined,t,travel;
+  let minX,minY,w,h,clearX,clearY,clearW=0,clearH=0;
+  function setView(view) {
+    if (minX===view.left && minY===view.top && w===view.w && h===view.h) return;
+    ({left:minX, top:minY, w, h}=view);
+    canvas.width=view.pw;
+    canvas.height=view.ph;
     const sx=canvas.width/w, sy=canvas.height/h;
-    ctx.setTransform(sx,0,0,sy,-left*sx,-top*sy);
+    ctx.setTransform(sx,0,0,sy,-minX*sx,-minY*sy);
+    clearW=0;
   }
   function prepare(left,top,right,bottom) {
-    // 在上一帧的坐标系中清除旧像素，再移动画布。向外取整留住抗锯齿边缘。
     if (clearW) ctx.clearRect(clearX,clearY,clearW,clearH);
     clearX=Math.floor(left);
     clearY=Math.floor(top);
     clearW=Math.ceil(right)-clearX;
     clearH=Math.ceil(bottom)-clearY;
-    if (clearX>=minX && right<=minX+w && clearY>=minY && bottom<=minY+h) return;
-    // 只有轨迹转向、原来的窄画布装不下时才扩容。
-    if (clearW>w || clearH>h) {
-      if (clearW>w) w=Math.max(clearW,maxWidth);
-      if (clearH>h) h=Math.max(clearH,maxHeight);
-      sizeCanvas();
-    }
-    position(clearX-Math.floor((w-clearW)/2),clearY-Math.floor((h-clearH)/2));
   }
-  // 和吸入光点共用发送时的配色。两种原色绘制内外焰，中间色用于光晕，亮芯只做高光。
+  // 吸入、能量弹和碎光沿用同一套颜色。
   const { first, second, beam:middle, center:highlight }=palette;
   const intakeColors=[second,first,middle];
   const burstColors=[second,first,highlight];
-  function revealBubble(bubble) {
-    const settle=340;
-    lead=flight*.62;
-    const duration=lead+settle;
-    fade=Math.max(settle,burstDuration);
-    reveal=bubble.animate([
-      {opacity:0,transform:'scale(.965)',easing:'ease-in-out'},
-      {opacity:.86,transform:'scale(1)',offset:lead/duration,easing:'cubic-bezier(.24,.5,.32,1)'},
-      {opacity:1,transform:'scaleY(1.025)',offset:(lead+114)/duration,easing:'ease-in-out'},
-      {opacity:1,transform:'scale(1)'}
-    ].map(key=>({ ...key,transformOrigin:'50% 100%' })),{
-      duration:duration*factor,delay:(flight-lead)*factor,easing:'linear',fill:'backwards'
-    });
-    // 气泡入场跟随实际飞行进度，命中时再播放回弹。
-    reveal.pause();
-  }
   const glows=new Map();
   function flare(px,py,rx,ry,ink,alpha) {
     if (alpha<=0 || rx<=0 || ry<=0) return;
@@ -485,36 +401,339 @@ function createGlowFlight(source, count, palette, previewFactor=1, intake) {
     ctx.restore();
   }
 
-  let last, t=-gather, joined=0, waveX, waveY, speed=0, travel=0, impactAt;
-  const holdTime=-.28*gather;
-  function moveOrigin(origin) {
-    const nx=origin.left+origin.width/2, ny=origin.top+origin.height/2;
-    const moved=nx!==x || ny!==cy;
-    x=nx;
-    cy=ny;
-    buttonRadius=Math.min(origin.width,origin.height)/2;
-    return moved;
-  }
-  function advancePrime(now) {
-    if (last!=null) t=Math.min(holdTime,t+Math.min(40,Math.max(0,now-last))/factor);
-    last=now;
-  }
-  // 只在生长阶段跟随按钮。之后不再逐帧绘制，等待时由合成器轻微改变亮度。
-  function prime(now,originAt) {
-    if (!ctx) return;
-    mount();
-    function grow(time) {
-      if (stopped || document.hidden) return;
-      moveOrigin(originAt(time));
-      advancePrime(time);
-      charge(1+t/gather,x,cy-1);
-      if (t<holdTime) frame=requestAnimationFrame(grow);
-      else hold=canvas.animate([{opacity:1},{opacity:.72},{opacity:1}],{duration:480,iterations:6});
+  return function paint(plan, now) {
+    ({ x,cy,buttonRadius,radius,span,pad,joined }=plan);
+    setView(plan.view);
+    t=(now-plan.launch)/factor;
+    if (!plan.fired) t=Math.min(t,-.28*gather);
+    if (t<=0) {
+      charge(1+t/gather,plan.endX,plan.endY);
+      return plan.fired || t<-.28*gather;
     }
-    grow(now);
+    const sinceImpact=(now-plan.hit)/factor;
+    if (sinceImpact>=burstDuration) {
+      if (clearW) ctx.clearRect(clearX,clearY,clearW,clearH);
+      clearW=0;
+      return false;
+    }
+    const { endX, endY, fromX, fromY }=plan;
+    if (sinceImpact<release) {
+      const p=glowFlightProgress(plan,now);
+      travel=plan.progress+(1-plan.progress)*p;
+      wave(fromX+(endX-fromX)*p,fromY+(endY-fromY)*p,endY,sinceImpact);
+    } else {
+      prepare(endX-pad,endY-24,endX+pad,endY+64);
+    }
+    if (sinceImpact>=0) {
+      ctx.save();
+      ctx.translate(endX,endY);
+      scatter(sinceImpact);
+      ctx.restore();
+    }
+    return true;
+  };
+}
+
+// 一个窗口只启动一个绘制线程。连续发送的每条消息独立计时，共用帧回调。
+function runGlowFlightWorker() {
+  const jobs=new Map();
+  let frame=0;
+  function render() {
+    frame=0;
+    const now=performance.timeOrigin+performance.now();
+    let more=false;
+    for (const [id,job] of jobs) {
+      if (!job.active) continue;
+      job.active=job.draw(job.plan,now-job.epoch);
+      if (!job.started) {
+        job.started=true;
+        self.postMessage(id);
+      }
+      if (job.active) more=true;
+      else if (job.plan.fired) jobs.delete(id);
+    }
+    if (more) frame=requestAnimationFrame(render);
+  }
+  self.onmessage=({data:{id,canvas,config,epoch,plan}})=>{
+    if (!plan) { jobs.delete(id); return; }
+    if (canvas) jobs.set(id,{ draw:createGlowPainter(canvas,config),epoch });
+    const job=jobs.get(id);
+    if (!job) return;
+    job.plan=plan;
+    job.active=true;
+    if (!frame) frame=requestAnimationFrame(render);
+  };
+}
+
+// 首次提交时才创建。仅在本窗口的动画存活期间保留其状态，不传正文或 DOM。
+function createGlowFlightPool(allowed, report) {
+  let worker, url, idle, serial=0;
+  const jobs=new Map();
+  function dispose() {
+    clearTimeout(idle);
+    worker?.terminate();
+    worker=null;
+    if (url) URL.revokeObjectURL(url);
+    url=null;
+  }
+  function release(id) {
+    clearTimeout(jobs.get(id)?.timer);
+    jobs.delete(id);
+    if (!jobs.size && worker) idle=setTimeout(dispose,10000);
+  }
+  function fail() {
+    allowed=false;
+    dispose();
+    for (const [id,job] of jobs) {
+      release(id);
+      job.fallback();
+    }
+  }
+  function warm() {
+    if (!allowed || worker || typeof Worker!=='function' || typeof OffscreenCanvas!=='function' ||
+        !HTMLCanvasElement.prototype.transferControlToOffscreen) return;
+    try {
+      // 本地脚本和聊天窗口都用同一份函数，无需额外请求或改变页面策略。
+      const code=["'use strict'; let glowFlightShapes;",makeGlowFlightShapes,glowFlightProgress,
+        createGlowPainter,'('+runGlowFlightWorker+')();'].join('\n');
+      url=URL.createObjectURL(new Blob([code],{type:'text/javascript'}));
+      const thread=worker=new Worker(url,{name:'ComposerGlowFlight'});
+      thread.onmessage=({data:id})=>{
+        if (thread!==worker) return;
+        const job=jobs.get(id);
+        if (!job) return;
+        clearTimeout(job.timer);
+        report?.('worker');
+      };
+      thread.onerror=thread.onmessageerror=event=>{
+        if (thread!==worker) return;
+        event.preventDefault();
+        fail();
+      };
+      idle=setTimeout(dispose,10000);
+    } catch { fail(); }
+  }
+  function start(element,config,plan,fallback) {
+    warm();
+    if (!worker) return fallback(false);
+    clearTimeout(idle);
+    const id=++serial;
+    try {
+      // 必须先移交控制权。移交后的 DOM 画布不能再获取 2D 上下文。
+      const canvas=element.transferControlToOffscreen();
+      worker.postMessage({id,canvas,config,plan,epoch:performance.timeOrigin},[canvas]);
+    } catch {
+      fail();
+      return fallback();
+    }
+    jobs.set(id,{fallback,timer:setTimeout(fail,1000)});
+    return {
+      update(next) { worker.postMessage({id,plan:next}); },
+      stop() {
+        if (!jobs.has(id)) return;
+        worker.postMessage({id});
+        release(id);
+      }
+    };
+  }
+  return { warm, start, dispose, report };
+}
+
+// 主线程负责测量按钮和气泡。发射时一次给出完整轨迹和命中时间，不用每帧催促 Worker。
+function createGlowFlight(source,count,palette,previewFactor,intake,pool) {
+  const factor=glowSendDurationFactor(previewFactor);
+  // 单字用最小尺寸，21 字达到增幅的一半，长文逐渐趋近上限。
+  const extra=Math.max(0,count-1), q=extra/(extra+20);
+  const gather=126+42*q, burstDuration=250+186*q, settle=340;
+  const buttonRadius=Math.min(source.width,source.height)/2, radiusScale=1+.46*q;
+  const initialRadius=Math.min(15,buttonRadius)*radiusScale;
+  const absorbing=intake?.absorb(source,gather*factor);
+  const config={palette,q,initialRadius,gather,burstDuration,factor,absorbing};
+  const plan={x:source.left+source.width/2,cy:source.top+source.height/2,buttonRadius,
+    radius:initialRadius,span:34+79*q,pad:0,joined:0,progress:0,fired:false};
+  let canvas,job,draw,drawFrame,frame,timeout,hold,reveal,getBubble,arrive,done;
+  let stopped=false,delivered=false,lead,speed;
+  function releaseCanvas() {
+    cancelAnimationFrame(drawFrame);
+    job?.stop();
+    job=draw=null;
+    canvas?.remove();
+    canvas=null;
+  }
+  function stop() {
+    if (stopped) return;
+    stopped=true;
+    cancelAnimationFrame(frame);
+    clearTimeout(timeout);
+    intake?.dispose();
+    hold?.cancel();
+    reveal?.cancel();
+    releaseCanvas();
+    done?.();
+  }
+  // 包住整个航程，主线程即使暂时繁忙也不会裁掉飞出原位置的弹头。
+  // 滚动超出边界时才扩张，并留出余量。高分屏仍限制在 140 万像素内。
+  function fit() {
+    const {x,cy,endX,endY,view}=plan;
+    const edge=Math.max(72,Math.ceil(4*Math.max(initialRadius,plan.radius))+3);
+    const hitPad=Math.max(edge,plan.pad);
+    // 提前聚气时为常见的左上方气泡留出空间，减少从聚气到起飞的扩容。
+    let left=Math.floor(Math.min(x-edge,endX-hitPad));
+    let right=Math.ceil(Math.max(x+edge,endX+hitPad));
+    let top=Math.floor(Math.min(cy,endY)-edge);
+    let bottom=Math.ceil(Math.max(cy,endY)+edge);
+    if (!view && !plan.fired) {
+      left-=Math.min(220,Math.max(0,left));
+      top-=Math.min(300,Math.max(0,top));
+    }
+    if (view) {
+      if (left>=view.left && right<=view.left+view.w && top>=view.top && bottom<=view.top+view.h) return;
+      left=left<view.left ? left-32 : view.left;
+      right=right>view.left+view.w ? right+32 : view.left+view.w;
+      top=top<view.top ? top-64 : view.top;
+      bottom=bottom>view.top+view.h ? bottom+32 : view.top+view.h;
+    }
+    const w=right-left, h=bottom-top;
+    const scale=Math.min(2,Math.max(1,devicePixelRatio || 1),Math.sqrt(1400000/(w*h)),4096/Math.max(w,h));
+    plan.view={ left,top,w,h,pw:Math.ceil(w*scale),ph:Math.ceil(h*scale) };
+    Object.assign(canvas.style,{width:w+'px',height:h+'px',transform:'translate('+left+'px,'+top+'px)'});
+  }
+  function drawLocal() {
+    drawFrame=0;
+    if (draw && draw(plan,performance.now())) drawFrame=requestAnimationFrame(drawLocal);
+  }
+  function fallback(transferred=true) {
+    if (stopped || !canvas) return;
+    job=null;
+    // 兼容模式直接使用原画布。仅在线程接管后出错时替换画布，沿用发送进度。
+    if (transferred) {
+      const replacement=canvas.cloneNode(false);
+      canvas.replaceWith(replacement);
+      canvas=replacement;
+    }
+    try { draw=createGlowPainter(canvas,config); }
+    catch { stop(); return; }
+    pool.report?.('local');
+    drawLocal();
+  }
+  function present() {
+    if (!canvas) {
+      canvas=document.createElement('canvas');
+      canvas.className='cg-flight';
+      canvas.setAttribute('aria-hidden','true');
+      Object.assign(canvas.style,{position:'fixed',left:'0',top:'0',pointerEvents:'none',
+        zIndex:'2147483645',maxWidth:'none',maxHeight:'none',contain:'strict'});
+      fit();
+      document.body.append(canvas);
+      job=pool.start(canvas,config,plan,fallback);
+    } else {
+      fit();
+      if (job) job.update(plan);
+      else if (draw && !drawFrame) drawLocal();
+    }
+  }
+  function moveOrigin(origin) {
+    const x=origin.left+origin.width/2, cy=origin.top+origin.height/2;
+    if (x===plan.x && cy===plan.cy) return false;
+    plan.x=x;
+    plan.cy=cy;
+    plan.buttonRadius=Math.min(origin.width,origin.height)/2;
+    return true;
   }
   function followButton(origin) {
-    if (hold && moveOrigin(origin)) charge(1+t/gather,x,cy-1);
+    if (!origin || !moveOrigin(origin)) return;
+    plan.endX=plan.x;
+    plan.endY=plan.cy-1;
+    present();
+  }
+  // 先在按钮上聚气。尚无气泡时停在 72%，只让合成器做明暗呼吸。
+  function prime(originAt) {
+    plan.launch=performance.now()+gather*factor;
+    plan.endX=plan.x;
+    plan.endY=plan.cy-1;
+    present();
+    function grow(time) {
+      if (stopped || document.hidden) return;
+      followButton(originAt(time));
+      if (time<plan.launch-.28*gather*factor) frame=requestAnimationFrame(grow);
+      else hold=canvas.animate([{opacity:1},{opacity:.72},{opacity:1}],{duration:480,iterations:6});
+    }
+    frame=requestAnimationFrame(grow);
+  }
+  function syncReveal(now,bubble) {
+    // 滚动拉长航程时保留已经显现的比例，只改变剩余时间，避免气泡变暗或消失。
+    if (reveal) {
+      const progress=(now-reveal.startTime)/lead;
+      if (progress<=0) {
+        reveal.startTime=plan.hit-lead;
+        return;
+      }
+      if (progress>=1) return;
+      lead=Math.max(1,(plan.hit-now)/(1-progress));
+    } else lead=(plan.hit-plan.launch)*.62;
+    const duration=lead+settle*factor;
+    const keys=[
+      {opacity:0,transform:'scale(.965)',easing:'ease-in-out'},
+      {opacity:.86,transform:'scale(1)',offset:lead/duration,easing:'cubic-bezier(.24,.5,.32,1)'},
+      {opacity:1,transform:'scaleY(1.025)',offset:(lead+114*factor)/duration,easing:'ease-in-out'},
+      {opacity:1,transform:'scale(1)'}
+    ].map(key=>({ ...key,transformOrigin:'50% 100%' }));
+    if (reveal) {
+      reveal.effect.setKeyframes(keys);
+      reveal.effect.updateTiming({duration});
+    } else reveal=bubble.animate(keys,{duration,easing:'linear',fill:'backwards'});
+    // 在起飞前交给浏览器排好入场和回弹，不等主线程收到命中通知。
+    reveal.startTime=plan.hit-lead;
+  }
+  const durationFor=d=>factor*Math.max(228,112+10.8*Math.sqrt(d)/(1+.12*q),d/2);
+  function retarget(rect,now) {
+    const endX=rect.left+rect.width/2, endY=rect.bottom;
+    if (Math.abs(endX-plan.endX)<.25 && Math.abs(endY-plan.endY)<.25) return;
+    if (now<plan.hit) {
+      const p=glowFlightProgress(plan,now);
+      plan.fromX+=(plan.endX-plan.fromX)*p;
+      plan.fromY+=(plan.endY-plan.fromY)*p;
+      plan.progress+=(1-plan.progress)*p;
+      const route=Math.hypot(endX-plan.x,endY-plan.cy);
+      const pace=route/durationFor(route);
+      if (now<=plan.launch) speed=pace;
+      else speed+=Math.max(0,pace-speed)*Math.min(1,(now-plan.at)/(72*factor));
+      plan.at=Math.max(now,plan.launch);
+      const remaining=Math.hypot(endX-plan.fromX,endY-plan.fromY);
+      const crossed=endY>=plan.fromY && remaining<=Math.min(plan.radius,rect.width/2);
+      plan.hit=plan.at+(crossed || !speed ? 0 : remaining/speed);
+      // 只有目标移动才校准。微小的滚动和小数像素抖动无需重排时间轴。
+      if (Math.abs(reveal.startTime+lead-plan.hit)>20) syncReveal(now);
+    }
+    plan.endX=endX;
+    plan.endY=endY;
+    present();
+  }
+  function track(frameTime) {
+    if (stopped || document.hidden) return stop();
+    const sample=getBubble(frameTime), live=sample?.rect;
+    if (!live || live.bottom<=0 || live.bottom>innerHeight ||
+        live.right<=0 || live.left>=innerWidth) return stop();
+    if (reveal.effect.target!==sample.target) reveal.effect.target=sample.target;
+    // 页面线程刚恢复时，帧时间戳可能早于 Worker 已经画出的命中帧。
+    const now=performance.now();
+    if (intake && now>=plan.launch-.22*gather*factor) {
+      intake.dispose();
+      intake=null;
+    }
+    retarget(live,now);
+    const elapsed=now-plan.hit;
+    if (elapsed>=0 && !delivered) {
+      delivered=true;
+      arrive(frameTime,Math.max(0,frameTime-plan.hit));
+    }
+    if (elapsed>=burstDuration*factor) {
+      releaseCanvas();
+      if (reveal.playState==='finished' || elapsed>=settle*factor) return stop();
+      reveal.onfinish=reveal.oncancel=stop;
+      return;
+    }
+    frame=requestAnimationFrame(track);
   }
   function fire(origin,follow,onImpact,onDone) {
     cancelAnimationFrame(frame);
@@ -523,100 +742,30 @@ function createGlowFlight(source, count, palette, previewFactor=1, intake) {
     getBubble=follow;
     arrive=onImpact;
     done=onDone;
-    const { target:bubble,rect:card,time:now }=getBubble();
-    const redraw=moveOrigin(origin) || last!==now;
-    waveX=x;
-    waveY=cy;
+    const {target:bubble,rect:card}=getBubble();
+    // 气泡布局或宿主任务可能已经用掉整帧。不要把提交前的等待算进飞行进度。
+    const now=performance.now();
+    moveOrigin(origin);
     const endX=card.left+card.width/2, endY=card.bottom;
-    if (!ctx || cy<=endY) {
+    if (stopped || plan.cy<=endY) {
+      if (stopped) { arrive(now); done(); return; }
       frame=requestAnimationFrame(time=>{ arrive(time); stop(); });
       return;
     }
-    const distance=Math.hypot(endX-x,endY-cy);
-    flight=durationFor(distance);
-    radius=Math.min(15,Math.max(5,(distance-origin.height/2)*.17))*radiusScale;
-    span=Math.min(span,24+card.width*.4);
-    mount(endX,endY);
-    revealBubble(bubble);
-    // 两个帧回调谁先执行都只推进一次。等待时间最多抵扣生长段。
-    advancePrime(now);
-    joined=1+t/gather;
-    if (redraw) charge(joined,endX,endY);
-    frame=requestAnimationFrame(paint);
-    timeout=setTimeout(stop,(-t+flight+fade+1400)*factor);
-  }
-  function advance(dt,hitX,hitY,halfWidth) {
-    // 起飞时按实际距离定速。目标滚远时逐渐提速，滚近时提前命中，不减速等原定时间。
-    const route=Math.hypot(hitX-x,hitY-cy);
-    const pace=route/durationFor(route);
-    speed=speed ? speed+Math.max(0,pace-speed)*Math.min(1,dt/72) : pace;
-    const dx=hitX-waveX, dy=hitY-waveY;
-    const remaining=Math.hypot(dx,dy), stride=speed*dt;
-    // 底边滚过弹头时仅在接近命中点时交接，避免宽气泡把弹头横向拉到中心。
-    if (remaining<=stride || (dy>=0 && remaining<=Math.min(radius,halfWidth))) {
-      travel=1;
-      return;
-    }
-    const step=stride/remaining;
-    waveX+=dx*step;
-    waveY+=dy*step;
-    travel+=(1-travel)*step;
-  }
-  function paint(now) {
-    if (stopped || document.hidden) return stop();
-    const sample=getBubble(now), live=sample?.rect;
-    if (!live || live.bottom<=0 || live.bottom>innerHeight ||
-        live.right<=0 || live.left>=innerWidth) return stop();
-    // 聚气或飞行时临时气泡可能被正式节点替换，沿用同一入场和回弹进度。
-    if (reveal.effect.target!==sample.target) reveal.effect.target=sample.target;
-    // 30 Hz 时每帧约 33 ms，按实际时间推进。只截断明显的卡顿，命中帧从零开始分流。
-    const elapsed=Math.max(0,now-last);
-    const delivered=impactAt!=null;
-    const dt=(delivered ? elapsed : Math.min(40,elapsed))/factor;
-    last=now;
-    const hitX=live.left+live.width/2, hitY=live.bottom;
-    // 电弧和尾焰使用自己的时间，气泡移动只改变位置和入场进度。
-    t+=dt;
-    if (!delivered && t>0) advance(Math.min(t,dt),hitX,hitY,live.width/2);
-    // 吸入层在聚气的 76% 已经完全透明，提前回收，避免与起飞首帧抢时间。
-    if (intake && t>=-.22*gather) {
-      intake.dispose();
-      intake=null;
-    }
-    const sinceImpact=delivered ? t-impactAt : (travel-1)*flight;
-    if (sinceImpact>=fade) return stop();
-    // 短消息的碎光会早于回弹结束。立即释放画布，剩余回弹由浏览器自行播完。
-    if (sinceImpact>=burstDuration) {
-      releaseCanvas();
-      if (reveal.playState==='finished') return stop();
-      reveal.onfinish=reveal.oncancel=stop;
-      return;
-    }
-    // 让浏览器连续播放入场。只在开始、滚动造成明显偏移和命中时校准时间。
-    if (!delivered && sinceImpact>=-lead) {
-      const expected=travel*flight*factor;
-      const playing=reveal.playState==='running';
-      if (!playing || travel===1 || Math.abs(reveal.currentTime-expected)>32) reveal.currentTime=expected;
-      if (!playing) reveal.play();
-      if (travel===1) { impactAt=t; arrive(now); }
-    }
-    draw(sinceImpact,hitX,hitY);
-    frame=requestAnimationFrame(paint);
-  }
-  function draw(sinceImpact,hitX,hitY) {
-    if (t<=0) return charge(1+t/gather,hitX,hitY);
-    const delivered=sinceImpact>=0;
-    if (sinceImpact<release) {
-      wave(delivered ? hitX : waveX,delivered ? hitY : waveY,hitY,sinceImpact);
-    } else {
-      prepare(hitX-pad,hitY-24,hitX+pad,hitY+64);
-    }
-    if (delivered) {
-      ctx.save();
-      ctx.translate(hitX,hitY);
-      scatter(sinceImpact);
-      ctx.restore();
-    }
+    const distance=Math.hypot(endX-plan.x,endY-plan.cy);
+    const flight=durationFor(distance);
+    speed=distance/flight;
+    const launch=plan.launch==null ? now+gather*factor : Math.max(plan.launch,now+.28*gather*factor);
+    const span=Math.min(plan.span,24+card.width*.4);
+    Object.assign(plan,{fired:true,launch,at:launch,hit:launch+flight,endX,endY,
+      fromX:plan.x,fromY:plan.cy,joined:Math.max(0,1-(launch-now)/(gather*factor)),
+      radius:Math.min(15,Math.max(5,(distance-origin.height/2)*.17))*radiusScale,
+      span,pad:Math.max(72,Math.ceil(span*1.5)+2)});
+    syncReveal(now,bubble);
+    present();
+    if (stopped) return;
+    frame=requestAnimationFrame(track);
+    timeout=setTimeout(stop,plan.hit-now+(Math.max(settle,burstDuration)+1400)*factor);
   }
   return { prime, followButton, fire, stop };
 }

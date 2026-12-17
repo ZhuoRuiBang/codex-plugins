@@ -25,6 +25,8 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
   let editor, surface, button, charge, composition, edit, count = 0, countDirty = false, frame = 0;
   let armed, pending, deferred = 0, pasteUntil = 0, factor = 1, cleanup = 0;
   const flights = new Set();
+  // 独立管理面板禁止 Worker。聊天窗口和发送预览共享独立绘制路径。
+  const painters = createGlowFlightPool(root === document || feedback.worker === true, feedback.renderer);
 
   function size(text) {
     if (!text) return 0;
@@ -79,6 +81,7 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
   function reset() {
     suspended = null;
     cancelSend();
+    painters.dispose();
     detach();
     feedback.charge?.(0);
   }
@@ -209,9 +212,9 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
     const release = () => box.removeAttribute('data-cg-launch');
     const { stop } = flight;
     flights.add(stop);
-    flight.fire(source, getBubble, now => {
+    flight.fire(source, getBubble, (now, elapsed) => {
       release();
-      flow.pass(getBubble, colors, now);
+      flow.pass(getBubble, colors, now, elapsed);
       feedback.impact?.();
     }, () => { release(); flights.delete(stop); feedback.idle?.(); });
   }
@@ -275,6 +278,7 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
   }
   function waitForBubble(sender, power, { existing, home, queue, page, source }) {
     if (!source.width || !source.height) return;
+    painters.warm();
     const field = editor, colors = palette(surface);
     // 回车和点击可能对应同一次提交。替换未确认的等待，已发射的能量弹继续飞向各自的气泡。
     pending?.finish();
@@ -372,9 +376,9 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
       if (!allowPrime || !box.isConnected) return;
       const origin = originAt(now);
       if (preparing) return preparing.followButton(origin);
-      preparing = createGlowFlight(origin, power, colors, factor, intake);
+      preparing = createGlowFlight(origin, power, colors, factor, intake, painters);
       intake = null;
-      preparing.prime(now, originAt);
+      preparing.prime(originAt);
     }
     function check(now) {
       tick = 0;
@@ -421,7 +425,7 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
       }
       sample = { time:now, target, rect };
       finish(true);
-      launch(box, origin, getBubble, colors, preparing || createGlowFlight(origin, power, colors, factor, intake));
+      launch(box, origin, getBubble, colors, preparing || createGlowFlight(origin, power, colors, factor, intake, painters));
       preparing = intake = null;
     }
     // 布局过渡未必会产生滚动或节点变化，只在气泡刚插入时逐帧等待。
