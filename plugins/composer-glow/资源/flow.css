@@ -1,14 +1,6 @@
 @media screen and (forced-colors: none) {
   /* 输入框的两束光相隔半周，分别带一条拖尾。 */
   @media (prefers-reduced-motion: no-preference) and (update: fast) {
-    :root:not([data-reduced-motion="true"]) [data-composer-surface-variant] {
-      /* 光尾最远 76px，渐变不再随输入框一起放大。 */
-      --cg-lights:
-        radial-gradient(circle, var(--cg-center,#fff) 9px, var(--cg-ice,var(--cg-a,#59eaff)) 15px, transparent 45px) center / 152px 152px no-repeat,
-        radial-gradient(circle, var(--cg-center,#fff) 9px, var(--cg-lilac,var(--cg-b,#d0a1ff)) 15px, transparent 45px) center / 152px 152px no-repeat,
-        radial-gradient(circle, color-mix(in srgb,var(--cg-ice,var(--cg-a,#59eaff)) 73%,transparent), transparent 76px) center / 152px 152px no-repeat,
-        radial-gradient(circle, color-mix(in srgb,var(--cg-lilac,var(--cg-b,#d0a1ff)) 73%,transparent), transparent 76px) center / 152px 152px no-repeat;
-    }
     /* 追加时按钮会从引导或排队切成加载中，再变回停止。沿用原动画。 */
     :root:not([data-reduced-motion="true"]) [data-composer-surface-variant]:not(
       [data-composer-appearance="discussion"], [data-cg-launch]
@@ -21,9 +13,44 @@
         [aria-label="引导"], [aria-label="引導"], [aria-label="Steer" i]
       )
     ):not([hidden], [aria-hidden="true"], [data-composer-voice-start]))) {
-      --cg-layer: var(--cg-still, translateZ(0) var(--cg-flip, scaleX(1)));
+      --cg-layer: var(--cg-still, var(--cg-flip, none));
       --cg-motion: var(--cg-still, cg-border-loop 4s linear infinite);
-      --cg-orbit: var(--cg-still, var(--cg-lights));
+      --cg-orbit: var(--cg-still, block);
+    }
+    /* 静态底色仍由 ::after 绘制。两组光点共享轨迹，另一组绕中心旋转半圈。 */
+    :root:not([data-reduced-motion="true"]) .cg-orbit {
+      display: var(--cg-orbit, none);
+      position: absolute;
+      inset: 0;
+      z-index: 12;
+      box-sizing: border-box;
+      border-radius: inherit;
+      overflow: hidden;
+      contain: strict;
+      pointer-events: none;
+      user-select: none;
+      padding: var(--cg-width, 1px);
+      transform: var(--cg-layer, none);
+      mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+      mask-composite: exclude;
+    }
+    .cg-orbit > span {
+      position: absolute;
+      inset: 0;
+      --cg-side: var(--cg-ice);
+    }
+    .cg-orbit > span + span {
+      transform: rotate(180deg);
+      --cg-side: var(--cg-lilac);
+    }
+    .cg-orbit > span > i {
+      position: absolute;
+      left: -45px; top: -45px; width: 90px; height: 90px;
+      background: radial-gradient(circle, var(--cg-center,#fff) 9px, var(--cg-side) 15px, transparent 45px);
+    }
+    .cg-orbit > span > i:first-child {
+      left: -76px; top: -76px; width: 152px; height: 152px;
+      background: radial-gradient(circle, color-mix(in srgb,var(--cg-side) 73%,transparent), transparent 76px);
     }
     :root:not([data-reduced-motion="true"]) .cg-message-pass {
       opacity: 0;

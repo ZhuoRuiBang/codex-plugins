@@ -106,10 +106,14 @@ function mountPalettes(root, appearance, { edit, flush, preview, change }) {
   let currentName;
 
   function setList(items) {
-    list = appearance.validatePalettes(items);
+    const next = appearance.validatePalettes(items);
+    showError('');
+    // 再次打开面板仍会读取最新配色，内容不变时保留已有色块和点击事件。
+    if (next.length === list.length && next.every(({ name, first, second }, i) =>
+      name === list[i].name && first === list[i].first && second === list[i].second)) return;
+    list = next;
     custom.replaceChildren();
     saved = list.map(p => swatch(custom, p));
-    showError('');
     update();
   }
   function update(value = draft, disabled = busy) {

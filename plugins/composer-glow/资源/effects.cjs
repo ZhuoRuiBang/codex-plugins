@@ -6,9 +6,9 @@ const { createHash } = require('node:crypto');
 const { join } = require('node:path');
 
 const layers = Object.freeze(['composer-glow.css', 'flow.css', 'charge.css']);
-const scripts = Object.freeze([
-  'appearance.js', 'flow.js', 'charge.js', 'flight.js', 'send.js', 'palettes.js', 'curve.js'
-]);
+const core = ['appearance.js', 'flow.js', 'charge.js', 'flight.js', 'send.js'];
+const controls = ['palettes.js', 'curve.js'];
+const scripts = Object.freeze([...core, ...controls]);
 
 function readAsset(name) {
   const path = join(__dirname, name);
@@ -28,18 +28,22 @@ function runtimeSignature() {
   return hash.digest('hex');
 }
 
-// 只读取固定清单。组件源码随其余脚本一起交给窗口的隔离环境，不在 Node 中重载模块。
+// 按版本保留一份可信资源快照。窗口首次打开浮层时才接收设置控件，避免热更新期间混用两版资源。
 function loadInterface(version) {
   const css = layers.map(readAsset).join('\n');
-  const toolbarCss = ['toolbar.css', 'palettes.css', 'curve.css'].map(readAsset).join('\n');
+  const panelCss = ['palettes.css', 'curve.css'].map(readAsset).join('\n');
   const component = name => '((module) => {\n' + readAsset(name) + '\nreturn module.exports;\n})({})';
   const factory = [
-    '(previous => {', ...scripts.map(readAsset),
-    'return ' + component('toolbar.js') + '(GlowAppearance, ' +
-      JSON.stringify(toolbarCss) + ', ' + component('panel.js') + ', previous);',
+    '(previous => {', ...core.map(readAsset),
+    'return ' + component('toolbar.js') + '(GlowAppearance, ' + JSON.stringify(readAsset('toolbar.css')) + ', previous);',
     '})'
   ].join('\n');
-  return { version, css, factory };
+  const openPanel = [
+    'function (reply) {', ...controls.map(readAsset),
+    'return this.next(reply, ' + component('panel.js') + ', ' + JSON.stringify(panelCss) + ');',
+    '}'
+  ].join('\n');
+  return { version, css, factory, openPanel };
 }
 
 module.exports = { layers, scripts, runtimeSignature, loadInterface };

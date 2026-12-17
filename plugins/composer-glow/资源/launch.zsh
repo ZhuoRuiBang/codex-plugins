@@ -67,8 +67,16 @@ done
 [[ -n "$runtime" ]] || fail '需要 Node.js 20 或更高版本。'
 
 if [[ "$mode" == --prepare ]]; then
-  # 此时原进程仍在运行，先确认所有文件及启动条件可用。
-  for file in "${scripts[@]}"; do "$runtime" --check "$file"; done
+  # 共享一次 Node 启动，逐个解析脚本并保留出错文件名，不执行脚本。
+  "$runtime" -e '
+    const { readFileSync } = require("node:fs");
+    const { wrap } = require("node:module");
+    const { Script } = require("node:vm");
+    for (const filename of process.argv.slice(1)) {
+      const source = readFileSync(filename, "utf8");
+      new Script(wrap(source), { filename });
+    }
+  ' "${scripts[@]}"
   /bin/zsh -n ./resident.zsh
   exit 0
 fi

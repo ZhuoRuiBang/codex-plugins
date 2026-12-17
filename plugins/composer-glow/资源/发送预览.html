@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>发送预览 · 输入框流光</title>
+<link rel="stylesheet" href="composer-glow.css">
+<link rel="stylesheet" href="flow.css">
+<link rel="stylesheet" href="charge.css">
+<style>
+  :root { color-scheme:dark; background:#101112; color:#f1f5f3; font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif; accent-color:#57e5b5 }
+  ::selection { background:#26765e; color:white }
+  body { margin:0; display:grid; min-height:100svh; place-items:center }
+  main { width:min(700px,100% - 32px); padding:18px 0 }
+  header, footer, .actions, .rates { display:flex; align-items:center; gap:6px }
+  header { justify-content:space-between; border-bottom:1px solid #303434; padding-bottom:16px }
+  h1 { font-size:20px; font-weight:600; margin:0 }
+  button, label { color:#d6dfdd; font:inherit; cursor:pointer; white-space:nowrap }
+  button { background:none; border:0; padding:7px 12px; border-radius:9px }
+  button:hover:enabled, button[aria-pressed=true] { background:#333838; color:white }
+  button:disabled { cursor:default; opacity:.55 }
+  :focus-visible { outline:2px solid #85f5ce; outline-offset:3px }
+  .rates { padding:3px; gap:0; border-radius:12px; background:#1c1f20; font-variant-numeric:tabular-nums }
+  .track { height:clamp(200px,100svh - 340px,390px); display:grid; align-content:start; justify-items:end; padding-top:18px; box-sizing:border-box }
+  .bubble { margin:0; padding:10px 16px; background:#292c2d; border-radius:19px; font-size:15px; overflow-wrap:anywhere;
+    max-width:min(72%,440px); max-height:min(6em,22svh); overflow:auto; scrollbar-width:thin; white-space:pre-wrap }
+  .composer { position:relative; background:#242627; padding:16px; border-radius:23px }
+  textarea { display:block; box-sizing:border-box; width:100%; padding:0 4px; border:0; background:none; font:inherit; font-size:16px;
+    line-height:1.5; color:inherit; caret-color:#63e6b3; resize:none; scrollbar-color:#617770 transparent; scrollbar-width:thin }
+  textarea::placeholder { color:#acb5b3 }
+  textarea:focus { outline:none }
+  .composer:has(textarea:focus-visible) { outline:1px solid #8ce5c5; outline-offset:3px }
+  .actions { margin-top:10px }
+  .actions button { background:#353939 }
+  .actions button:hover:enabled { background:#424949 }
+  #send { background:#edf6f1; color:#101312; margin-left:auto; padding:0; width:40px; height:40px; display:grid; place-items:center; border-radius:50% }
+  #send:hover:enabled { background:#b4f6dd }
+  #send[aria-label="停止"] path, #send:not([aria-label="停止"]) rect { display:none }
+  footer { flex-wrap:wrap; gap:6px 16px; margin-top:14px }
+  label { display:flex; align-items:center; min-height:32px; gap:6px }
+  input { width:16px; height:16px; margin:0 }
+  small { margin-left:auto; color:#a5afad; font-size:13px }
+  .quiet { display:none }
+  @media (prefers-reduced-motion:reduce), (forced-colors:active), not (update:fast) {
+    .quiet { display:block; color:#d6dfdd }
+    .rates, label { display:none }
+  }
+  @media (max-width:540px) {
+    button { padding:9px }
+    small { width:100% }
+    .bubble { max-width:85% }
+  }
+</style>
+<main>
+  <header>
+    <h1>发送预览</h1>
+    <div class="rates" role="group" aria-label="播放速度">
+      <button aria-pressed="true">0.7×</button>
+      <button aria-pressed="false">0.5× 慢放</button>
+    </div>
+    <span class="quiet">系统已限制动效</span>
+  </header>
+  <div class="track">
+    <p class="bubble" data-user-message-bubble role="status">试试不同长度的消息。</p>
+  </div>
+  <div class="composer" data-composer-surface-variant="default" data-composer-overflow="auto">
+    <textarea rows="2" data-composer-input aria-label="预览文字" placeholder="输入文字，按回车预览发送" spellcheck="false" autocomplete="off">好</textarea>
+    <div class="actions">
+      <button id="short">填入一字</button>
+      <button id="long">填入长句</button>
+      <button id="send" class="size-token-button-composer" aria-label="发送" data-cg-send>
+        <svg width="23" height="23" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 19V5m-6 6 6-6 6 6" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="2"/>
+          <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/>
+        </svg>
+      </button>
+    </div>
+  </div>
+  <footer>
+    <label><input type="checkbox" id="hold">持续流光</label>
+    <label><input type="checkbox" id="reverse">逆时针</label>
+    <small>仅在本页播放，不会发送到对话</small>
+  </footer>
+</main>
+<script src="appearance.js"></script>
+<script src="flow.js"></script>
+<script src="charge.js"></script>
+<script src="flight.js"></script>
+<script src="send.js"></script>
+<script>
+(() => {
+  const root = document.querySelector('main'), get = selector => root.querySelector(selector);
+  const editor = get('textarea'), button = get('#send'), bubble = get('.bubble'), hold = get('#hold');
+  const rates = root.querySelectorAll('.rates button');
+  const style = root.style;
+  const mint = { ...GlowAppearance.defaults, first:'#76de58', second:'#1ed4bb', speed:450, width:2 };
+  for (const [key,value] of Object.entries(GlowAppearance.variables(mint))) style.setProperty(key,value);
+  const flow = watchGlowFlow(GlowAppearance, end);
+  flow.setSpeed(mint.speed);
+  let playing = false, turn = 0;
+  const sending = watchGlowSend(GlowAppearance, flow, root, { idle:end });
+  function render() {
+    const draft = !!editor.value.trim();
+    const running = playing || hold.checked;
+    button.ariaLabel = running ? (draft ? '引导' : '停止') : '发送';
+    button.disabled = !running && !draft;
+    for (const rate of rates) rate.disabled = playing;
+    sending.refresh();
+  }
+  function end() {
+    // 飞行、撞击和沿边绕行共用实际完成信号，慢放时无需猜测收尾时长。
+    if (!playing || sending.busy) return;
+    playing = false;
+    render();
+  }
+  button.onclick = () => {
+    if (!editor.value.trim()) {
+      hold.checked = false;
+      sending.reset();
+      playing = false;
+    } else {
+      bubble.dataset.turnKey = String(++turn);
+      bubble.textContent = editor.value.trim();
+      bubble.scrollTop = 0;
+      editor.value = '';
+      playing = sending.busy;
+    }
+    render();
+  };
+  editor.oninput = hold.onchange = render;
+  editor.onkeydown = event => {
+    if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || event.shiftKey || event.repeat) return;
+    event.preventDefault();
+    if (editor.value.trim()) button.click();
+  };
+  function fill(text) {
+    editor.value = text;
+    editor.focus();
+    editor.setSelectionRange(text.length,text.length);
+    render();
+    sending.previewEdit(editor,'insert');
+  }
+  get('#short').onclick = () => fill('好');
+  get('#long').onclick = () => fill('傍晚沿着河边慢慢往回走，风吹动岸边的芦苇，天色一点点暗下来。等走到桥头的时候，整座城市的灯都亮了起来，水面上铺满了细碎的金色光点。');
+  get('#reverse').onchange = event => style.setProperty('--cg-flip',event.target.checked ? 'scaleX(-1)' : '');
+  rates.forEach((rate,i) => rate.onclick = () => {
+    rates.forEach(item => item.ariaPressed = String(item === rate));
+    sending.setFactor(i+1);
+  });
+  render();
+})();
+</script>
+</html>

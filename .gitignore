@@ -1,5 +1,6 @@
 .DS_Store
 *.zip
+/输入框流光-v*-local.*/
 *.log
 .env
 .env.*

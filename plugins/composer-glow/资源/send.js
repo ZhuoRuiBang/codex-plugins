@@ -13,14 +13,17 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
   const queueSelector = '[data-composer-rail-item="present"] button:is(' +
     '[aria-label="删除排队的消息"],[aria-label="Delete queued message" i],' +
     '[aria-label="刪除已加入佇列的訊息"],[aria-label="刪除已排入佇列的訊息"])';
-  const hidden = '[hidden],[aria-hidden="true"],[data-codex-inactive-chat-pane]';
+  const hidden = '[hidden],[aria-hidden="true"],[data-codex-inactive-chat-pane],[data-app-shell-active-page="false"]';
   const inactive = hidden + ',[inert]';
+  const placement = field => field.closest('[data-composer-placement]')?.dataset.composerPlacement ||
+    field.closest('[data-composer-input-variant="home"]')?.dataset.composerInputVariant;
   const motion = matchMedia('screen and (forced-colors:none) and (prefers-reduced-motion:no-preference) and (update:fast)');
+  const modeRoot = root === document ? document.documentElement : root;
   const events = new AbortController();
   const options = { capture:true, passive:true, signal:events.signal };
-  let segmenter;
-  let editor, surface, button, charge, composition, edit, count = 0, frame = 0;
-  let armed, pending, deferred = 0, pasteUntil = 0, factor = 1;
+  let segmenter, inputEvents, suspended;
+  let editor, surface, button, charge, composition, edit, count = 0, countDirty = false, frame = 0;
+  let armed, pending, deferred = 0, pasteUntil = 0, factor = 1, cleanup = 0;
   const flights = new Set();
 
   function size(text) {
@@ -33,8 +36,9 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
   }
   const contents = field => field.value ?? field.textContent;
   const measure = field => size(contents(field));
-  const enabled = el => motion.matches && !document.hidden && document.documentElement.dataset.reducedMotion !== 'true'
-    && getComputedStyle(el).getPropertyValue('--cg-still').trim() !== 'none';
+  const canAnimate = () => motion.matches && !document.hidden && document.documentElement.dataset.reducedMotion !== 'true';
+  const moving = el => getComputedStyle(el).getPropertyValue('--cg-still').trim() !== 'none';
+  const enabled = el => canAnimate() && moving(el);
   function sendButton(el, task = flow.taskButton(el)) {
     if (task) return flow.isFollowUp(task) ? task : null;
     for (const candidate of el.querySelectorAll(sendSelector)) {
@@ -48,6 +52,8 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
       el.closest('[data-composer-input]') && !el.closest(inactive) && el.getClientRects().length);
   }
   function dropCharge() {
+    clearTimeout(cleanup);
+    cleanup = 0;
     charge?.dispose();
     armed = charge = button = null;
   }
@@ -66,9 +72,12 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
   }
   function beginEdit() {
     // 上一条已经清稿时，新一轮输入不应撤掉正在等气泡就位的发送。
-    if (pending && !pending.cleared()) pending.finish();
+    if (!pending) return;
+    if (pending.cleared()) pending.dropIntake();
+    else pending.finish();
   }
   function reset() {
+    suspended = null;
     cancelSend();
     detach();
     feedback.charge?.(0);
@@ -83,33 +92,58 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
     editor = field;
     surface = box;
     count = initial ? measure(field) : 0;
+    countDirty = !initial;
     // 只观察当前输入框。兼容编辑器自己处理的粘贴、退格和按钮替换。
     changes.observe(box, { childList:true, subtree:true, characterData:true,
       attributeFilter:['aria-label', 'aria-busy', 'data-composer-voice-start', 'hidden', 'disabled', 'inert'] });
     return true;
   }
   function refresh() {
-    if (events.signal.aborted) return;
-    if (!editor && !bind(root === document ? document.activeElement : findEditor(root))) return;
+    if (!inputEvents || events.signal.aborted) return;
+    if (!editor && !bind(root === document ? document.activeElement : findEditor(root))) {
+      // 焦点可能还在标题栏或设置浮层。只接回原页面上仍可见的那个输入框。
+      if (suspended?.page !== location.pathname) return;
+      const field = suspended.field.deref();
+      if (!field?.isConnected || !field.getClientRects().length ||
+          getComputedStyle(field).visibility !== 'visible' || !bind(field)) return;
+    }
     if (!frame) frame = requestAnimationFrame(sync);
   }
+  // 光点、画布和绕边层都是插件自己的节点，不触发新一轮输入同步或气泡查找。
+  function decoration(record) {
+    if (record.type !== 'childList') return false;
+    const { target, addedNodes, removedNodes } = record;
+    if (target.parentElement?.classList.contains('cg-charge')) return true;
+    return addedNodes.length + removedNodes.length === 1 &&
+      (addedNodes[0] || removedNodes[0]).matches?.('.cg-charge,.cg-flight,.cg-message-pass,.cg-orbit');
+  }
   const changes = new MutationObserver(records => {
+    // 宿主单独移除仍在使用的蓄力层时，由下一帧重新挂载。
+    if (records.every(decoration) && !(charge && records.some(r => r.removedNodes[0]?.matches?.('.cg-charge')))) return;
     // 富文本编辑器可自行处理粘贴，只变更编辑区节点，不派发 input。
-    if (pasteUntil && performance.now() < pasteUntil &&
-        records.some(r => r.type !== 'attributes' && editor.contains(r.target))) edit = 'paste';
+    if (records.some(r => r.type !== 'attributes' && editor.contains(r.target))) {
+      countDirty = true;
+      if (pasteUntil && performance.now() < pasteUntil) edit = 'paste';
+    }
     refresh();
   });
   function sync() {
     frame = 0;
     if (!surface.isConnected || !surface.contains(editor)) return detach();
-    if (!enabled(surface)) return reset();
+    if (!enabled(surface)) return suspend();
     // Codex 提交追问时会短暂禁用输入框，再清稿并恢复。保留提交前的按钮和气泡快照。
     if (surface.inert && (pending || armed?.queue)) {
       if (!pending && count && !composition && edit !== 'delete') waitForBubble(button, count, armed);
       return;
     }
     if (editor.closest(inactive)) return detach();
-    const next = composition ? composition.base + composition.size : measure(editor);
+    // 按钮或主题变化时复用字数，不缓存原文。textarea.value 可由宿主静默写入。
+    let next = count;
+    if (composition) next = composition.base + composition.size;
+    else if (countDirty || 'value' in editor) {
+      next = measure(editor);
+      countDirty = false;
+    }
     // 粘贴替换选区时字数可能不变甚至减少，吸入只触发一次，蓄力按最终字数计算。
     const pasting = pasteUntil > 0 && performance.now() < pasteUntil;
     const pasted = next > 0 && (edit === 'paste' || (pasting && next !== count));
@@ -128,9 +162,18 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
     if (!count) {
       armed = null;
       deferred = 0;
-      if (pending) dropCharge();
-      else charge?.update(0, delta);
+      pending?.cleared();
+      charge?.update(0, delta);
+      // 等最后一批散开结束再释放光点和尺寸监听。发送时由聚气动画接管。
+      if (charge && !pending && !cleanup) cleanup = setTimeout(() => {
+        cleanup = 0;
+        if (!count && !pending) dropCharge();
+      }, 400 * factor);
       return;
+    }
+    if (cleanup) {
+      clearTimeout(cleanup);
+      cleanup = 0;
     }
     // 停止按钮只定位光点。排队和引导也能发送，切换时重新记录发送前的目标。
     const running = flow.taskButton(surface);
@@ -144,10 +187,10 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
     }
     if (charge && !charge.follow(current)) dropCharge();
     button = current;
-    charge ??= createGlowCharge(current, factor);
     if (!sender) armed = null;
     else if (root === document && !composition && !pending && (!armed || !!armed.queue !== !!running))
       armed = snapshot(sender);
+    charge ??= createGlowCharge(current, factor);
     charge.update(count, delta || (performance.now() < deferred ? 1 : 0), pasted);
     deferred = 0;
   }
@@ -162,29 +205,47 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
     const width = parseFloat(variable('width')) || appearance.defaults.width;
     return { first, second, width, beam:color('beam', first), center:color('center', '#ffffff') };
   }
-  function launch(box, source, getBubble, power, colors) {
+  function launch(box, source, getBubble, power, colors, intake) {
     const release = () => box.removeAttribute('data-cg-launch');
     const stop = launchGlowFlight(source, getBubble, power, colors, now => {
       release();
       flow.pass(getBubble, colors, now);
       feedback.impact?.();
-    }, () => { release(); flights.delete(stop); feedback.idle?.(); }, factor);
+    }, () => { release(); flights.delete(stop); feedback.idle?.(); }, factor, intake);
     flights.add(stop);
   }
   const turn = bubble => bubble.closest('[data-turn-key]')?.dataset.turnKey || bubble;
+  const activePage = el => el.closest('[data-app-shell-active-page]') || root;
+  const conversation = el => el.closest('[data-request-input-activity-root]') || activePage(el);
+  function threadSurface(bubble) {
+    const scope = conversation(bubble), page = activePage(bubble);
+    function find(container, selector) {
+      for (const el of container.querySelectorAll(selector)) {
+        if (el.closest(inactive)) continue;
+        const field = el.querySelector('[data-composer-input]');
+        if (field && placement(field) !== 'home' && el.getClientRects().length &&
+            getComputedStyle(el).visibility === 'visible') return el;
+      }
+    }
+    // 有些布局把底栏挂在对话区域外。此时只认同一活动页上明确标记的对话输入框。
+    return find(scope, surfaceSelector) ||
+      (scope !== page && find(page, '[data-composer-placement="thread"] ' + surfaceSelector));
+  }
   // 同一轮可以追加用户消息。只记轮次和气泡数，虚拟列表重建旧节点不算发送。
-  function scanBubbles(existing, preferred) {
+  function scanBubbles(scope, { existing, preferred, home = false } = {}) {
     const counts = new Map();
     let latest;
-    for (const el of root.querySelectorAll('[data-user-message-bubble]')) {
-      if (el.closest(inactive)) continue;
+    for (const el of scope.querySelectorAll('[data-user-message-bubble]')) {
+      if ((!home || existing) && el.closest(inactive)) continue;
       const key = turn(el), index = (counts.get(key) || 0) + 1;
       counts.set(key, index);
       if (!existing || index <= (existing.get(key) || 0)) continue;
       const rect = el.getBoundingClientRect();
       if (!rect.width || !rect.height || rect.bottom <= 0 || getComputedStyle(el).visibility !== 'visible') continue;
-      if (key === preferred) return el;
-      latest = el;
+      // 新打开的历史对话也可能是在提交后才挂载，不能把其中最后一条误认成首发。
+      if (home && latest && conversation(latest.target) === conversation(el)) return;
+      latest = { target:el, rect };
+      if (key === preferred) break;
     }
     return existing ? latest : counts;
   }
@@ -199,7 +260,11 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
   }
   function snapshot(sender) {
     const queue = flow.isFollowUp(sender) ? queueRows() : null;
-    return { existing:scanBubbles(), queue, page:location.pathname, source:sender.getBoundingClientRect() };
+    const kind = placement(editor);
+    const home = root === document && !queue && (kind === 'home' || (!kind && location.pathname === '/'));
+    // 首页可能与历史会话同时挂载。把后台已有轮次也排除，不向切回来的旧气泡发射。
+    const existing = scanBubbles(home ? root : conversation(surface), { home });
+    return { existing, home, queue, page:location.pathname, source:sender.getBoundingClientRect() };
   }
   function submit(sender) {
     if (!sender || sender.disabled || sender.ariaDisabled === 'true' || sender.ariaBusy === 'true' ||
@@ -207,38 +272,59 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
     const power = measure(editor);
     if (power) waitForBubble(sender, power, snapshot(sender));
   }
-  function waitForBubble(sender, power, { existing, queue, page, source }) {
+  function waitForBubble(sender, power, { existing, home, queue, page, source }) {
     if (!source.width || !source.height) return;
-    const field = editor, box = surface, colors = palette(box);
-    const body = box.hasAttribute('data-composer-overflow') ? box :
-      box.querySelector('[data-composer-body][data-composer-layout]') || box;
-    // 回车和点击可能对应同一次提交。替换未确认的等待，已发射的光束继续飞向各自的气泡。
+    const field = editor, colors = palette(surface);
+    // 回车和点击可能对应同一次提交。替换未确认的等待，已发射的能量弹继续飞向各自的气泡。
     pending?.finish();
     armed = null;
-    let tick, target, clip, previousBottom, settleUntil, launchPage, sample;
-    let draftCleared = false, changed = false;
+    let box = surface, tick, target, clip, settleUntil, sample, intake;
+    let draftCleared = false, changed = false, navigated = false;
+    // 首页提交后，地址、气泡和对话输入框的挂载顺序不固定。只允许首条消息跨一次页面。
+    function samePage() {
+      if (page === location.pathname) return true;
+      if (!home || navigated || (sample && (!box.isConnected || box.closest(inactive)))) return false;
+      navigated = true;
+      page = location.pathname;
+      return true;
+    }
+    function dropIntake() {
+      intake?.dispose();
+      intake = null;
+    }
     function cleared() {
-      if (!draftCleared && (!field.isConnected || !/[^\s\u200b\ufeff]/.test(contents(field)))) {
+      if (!draftCleared && (!field.isConnected || !/[^\s\u200b\ufeff]/.test(contents(field)) ||
+          (home && (navigated || field.closest(inactive) || !field.getClientRects().length)))) {
         draftCleared = true;
-        if (editor === field) dropCharge();
+        // 这次发送接管旧光点，下一条草稿独立蓄力。未清稿的回车不影响当前输入。
+        if (editor === field) {
+          intake = charge;
+          armed = charge = button = null;
+        }
+        // 气泡可能先于清稿出现。textarea.value 的变化不会触发节点观察器。
+        schedule();
       }
       return draftCleared;
     }
     function locate() {
       // 追问可能直接进入当前轮，也可能先在输入框上方排队。每次发送只发射一次。
-      let next;
+      let next, rect;
       if (queue) {
         const rows = queueRows();
         if (rows.length > queue.length) next = rows.findLast(row => !queue.includes(row));
       }
-      next ||= scanBubbles(existing, target && turn(target));
+      if (!next) {
+        const scope = home && !sample ? root : conversation(box);
+        const match = scanBubbles(scope, { existing, preferred:target && turn(target), home });
+        next = match?.target;
+        rect = match?.rect;
+      }
       if (next !== target) {
         target = next;
         clip = target?.closest('[data-composer-rail-item] .vertical-scroll-fade-mask.scrollbar-stable');
-        previousBottom = null;
         settleUntil = performance.now() + 450;
       }
-      return target;
+      return rect || targetRect();
     }
     // 提交中的临时气泡可能被正式气泡替换，只在节点被换掉或隐藏时重新定位。
     function targetRect() {
@@ -246,55 +332,74 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
       const rect = target.getBoundingClientRect();
       if (rect.width && rect.height) return rect;
     }
-    // 每次发送独立缓存。光束、命中粒子和绕边在同一帧共用一次布局读取。
+    // 每次发送独立缓存。能量弹、命中粒子和绕边在同一帧共用一次布局读取。
     function getBubble(now) {
-      if (location.pathname !== launchPage) return;
+      if (!samePage()) return;
       if (now == null || now === sample.time) return sample;
-      const rect = targetRect() || (locate() && targetRect());
+      const rect = targetRect() || locate();
       if (!rect) return;
-      sample = { time:now, target, rect };
+      sample.time = now;
+      sample.target = target;
+      sample.rect = rect;
       return sample;
     }
-    function check() {
+    function launchPoint(current) {
+      // 对话页的停止按钮可能还没出现，此时取同一输入框末尾的主按钮。
+      const anchor = flow.taskButton(current) || (home
+        ? current.querySelector('[data-composer-trailing-controls] button.size-token-button-composer') || sendButton(current, null)
+        : sender);
+      const rect = anchor?.getBoundingClientRect();
+      if (rect?.width && rect.height && getComputedStyle(anchor).visibility === 'visible') return rect;
+      // 首页的发送按钮在窗口中部，不能用它的快照代替对话页的起点。
+      if (!home) return source;
+    }
+    function check(now) {
       tick = 0;
-      if (((existing.size || queue) && location.pathname !== page) ||
-          box.matches(hidden) || box.parentElement?.closest(inactive)) return finish();
-      // 只等待本输入框的临时锁解除。下面的观察器会在 inert 移除时再次检查。
-      if (box.inert) return;
+      if (!samePage()) return finish();
+      if (!home) {
+        if (box.matches(hidden) || box.parentElement?.closest(inactive)) return finish();
+        if (box.inert) return;
+      }
       if (!cleared()) return;
       const recheck = changed && target;
       changed = false;
       let rect = targetRect();
       if (!rect && (!target?.isConnected || recheck || performance.now() >= settleUntil)) {
-        if (locate()) rect = targetRect();
+        rect = locate();
       }
-      if (!rect) {
-        if (target && performance.now() < settleUntil) schedule();
-        return;
-      }
+      if (!rect) return retryLayout();
+      // 首页可能被保留在后台。用气泡所在对话的输入框接管发射位置和边框。
+      const current = home ? threadSurface(target) : box;
+      if (!current) return retryLayout();
       // 长草稿清空后输入框会收起，原按钮也可能被停止按钮替换。
-      const anchor = flow.taskButton(box) || sender;
-      const latest = anchor.getBoundingClientRect();
-      const origin = latest.width && latest.height ? latest : source;
-      // 插入时气泡可能仍在输入框后面。等自动滚动把底边露出来，再确认一帧。
+      const body = current.hasAttribute('data-composer-overflow') ? current :
+        current.querySelector('[data-composer-body][data-composer-layout]') || current;
+      const origin = launchPoint(current);
+      if (!origin) return retryLayout();
+      // 底边一露出就发射，后续自动滚动由能量弹跟随。
       const bounds = clip?.getBoundingClientRect();
       const top = bounds ? bounds.bottom + 1 : body.getBoundingClientRect().top;
       const limit = Math.min(origin.top - 12, top > 0 ? top : innerHeight);
+      if (current !== box) {
+        dropIntake();
+        releaseBorder();
+        box = current;
+        box.setAttribute('data-cg-launch', '');
+      }
       if (rect.bottom <= 0 || rect.bottom > limit || (bounds && rect.top < bounds.top - 1) ||
           rect.right <= 0 || rect.left >= innerWidth) {
         // 只有结构变化时才重查屏外目标，滚动帧不重复扫描整段对话。
         if (recheck && queue && !clip) locate();
-        // 布局过渡未必会产生滚动事件，只在气泡刚插入时逐帧等待。
-        if (performance.now() < settleUntil) schedule();
-        return;
+        return retryLayout();
       }
-      const moved = previousBottom == null || Math.abs(rect.bottom - previousBottom) > 2;
-      previousBottom = rect.bottom;
-      if (moved) return schedule();
-      launchPage = location.pathname;
-      sample = { target, rect };
+      sample = { time:now, target, rect };
       finish(true);
-      launch(box, origin, getBubble, power, colors);
+      launch(box, origin, getBubble, power, colors, intake);
+      intake = null;
+    }
+    // 布局过渡未必会产生滚动或节点变化，只在气泡刚插入时逐帧等待。
+    function retryLayout() {
+      if (target && performance.now() < settleUntil) schedule();
     }
     function schedule() {
       if (!tick) tick = requestAnimationFrame(check);
@@ -304,7 +409,10 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
     }
     function finish(launching = false) {
       box.removeAttribute('data-cg-follow-up');
-      if (!launching) releaseBorder();
+      if (!launching) {
+        dropIntake();
+        releaseBorder();
+      }
       watcher.disconnect();
       root.removeEventListener('scroll', schedule, true);
       cancelAnimationFrame(tick);
@@ -313,18 +421,24 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
       refresh();
       if (!launching) feedback.idle?.();
     }
-    // 空闲时的首发等光束抵达再开始流动，已在运行的边框始终保持原进度。
+    // 空闲时的首发等能量弹抵达再开始流动，已在运行的边框始终保持原进度。
     if (queue) box.setAttribute('data-cg-follow-up', '');
     else if (!flow.taskButton(box)) box.setAttribute('data-cg-launch', '');
     // 同一帧可能经过清稿、插入、替换和滚动。合并后只读一次布局。
-    const watcher = new MutationObserver(() => { changed = true; schedule(); });
+    const watcher = new MutationObserver(records => {
+      if (records.every(decoration)) return;
+      changed = true;
+      schedule();
+    });
     watcher.observe(root, { childList:true, subtree:true,
-      attributeFilter:['data-turn-key', 'data-user-message-bubble', 'data-composer-rail-item', 'hidden', 'inert', 'aria-hidden'] });
+      attributeFilter:['data-turn-key', 'data-user-message-bubble', 'data-composer-rail-item', 'hidden', 'inert', 'aria-hidden',
+        'data-app-shell-active-page', 'data-codex-inactive-chat-pane', 'data-composer-placement',
+        'data-composer-input-variant'] });
     // 清稿可能只修改文本节点，无需监听整段对话的流式文字。
     watcher.observe(field, { subtree:true, characterData:true });
     root.addEventListener('scroll', schedule, options);
-    const timer = setTimeout(finish, 2600);
-    pending = { finish, cleared };
+    const timer = setTimeout(finish, home ? 6000 : 2600);
+    pending = { finish, cleared, dropIntake };
     schedule();
   }
 
@@ -372,6 +486,7 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
         if (composition) { composition.updated = true; preview(e.data); }
         break;
       case 'compositionend':
+        countDirty = true;
         if (composition?.deleting && !e.data) edit = 'delete';
         else if (composition && !composition.size && e.data) edit = 'insert';
         composition = null;
@@ -379,6 +494,7 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
         break;
       case 'beforeinput':
       case 'input':
+        countDirty = true;
         // 回车后的换段或清稿也会触发 beforeinput，不能在这里撤销本次发送。
         if (pending && e.type === 'beforeinput' && /^insert(Text|FromPaste|CompositionText|FromDrop)/.test(e.inputType)) beginEdit();
         if (e.inputType?.startsWith('insertFromPaste')) {
@@ -395,23 +511,39 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
     }
     refresh();
   }
-  // 在宿主的文档快捷键处理前记录按钮位置和当前轮次，不干预回车本身。
-  const capture = root === document ? window : root;
-  capture.addEventListener('keydown', handle, options);
-  capture.addEventListener('paste', handle, options);
-  for (const type of ['focusin','beforeinput','input','compositionstart','compositionupdate','compositionend','click'])
-    root.addEventListener(type, handle, options);
-  function restart() {
+  function suspend() {
+    if (!inputEvents) return;
+    inputEvents.abort();
+    inputEvents = null;
+    // 不保留草稿或脱离文档的节点。恢复时重新计数，不补播隐藏期间的输入。
+    const previous = root === document && editor?.isConnected
+      ? { field:new WeakRef(editor), page:location.pathname } : null;
     reset();
-    refresh();
+    suspended = previous;
   }
-  const reduced = new MutationObserver(restart);
+  // 只在窗口可见且允许动效时接收输入。临时试用的模式优先于根样式中的已保存模式。
+  function listen() {
+    if (events.signal.aborted) return;
+    if (!canAnimate() || !(feedback.previewMotion?.() ?? moving(modeRoot))) return suspend();
+    if (!inputEvents) {
+      inputEvents = new AbortController();
+      const capture = root === document ? window : root;
+      const inputOptions = { ...options, signal:inputEvents.signal };
+      for (const type of ['keydown','paste','click']) capture.addEventListener(type, handle, inputOptions);
+      for (const type of ['focusin','beforeinput','input','compositionstart','compositionupdate','compositionend'])
+        root.addEventListener(type, handle, inputOptions);
+    }
+    refresh();
+    suspended = null;
+  }
+  const reduced = new MutationObserver(listen);
   reduced.observe(document.documentElement, { attributeFilter:['data-reduced-motion'] });
-  motion.addEventListener('change', restart, options);
-  document.addEventListener('visibilitychange', restart, options);
-  window.addEventListener('pagehide', reset, options);
-  refresh();
-  return { refresh, reset,
+  motion.addEventListener('change', listen, options);
+  document.addEventListener('visibilitychange', listen, options);
+  window.addEventListener('pagehide', suspend, options);
+  window.addEventListener('pageshow', listen, options);
+  listen();
+  return { refresh:listen, reset,
     get busy() { return !!(composition || pending || flights.size || flow.passing); },
     setFactor(value) {
       factor = value;
@@ -420,12 +552,14 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
       refresh();
     },
     previewEdit(field, action) {
-      if (!bind(field, false)) return;
+      if (!inputEvents || !bind(field, false)) return;
+      countDirty = true;
       edit = action;
       cancelAnimationFrame(frame);
       sync();
     },
     dispose() {
+      inputEvents?.abort();
       events.abort();
       reduced.disconnect();
       reset();

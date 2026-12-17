@@ -1,25 +1,11 @@
 /* 聊天页的圆角在根节点，首页在 body。绘制范围只包括输入框的装饰层。 */
 @media screen and (forced-colors: none) {
-  /* 面板、输入框和画布使用同一套明暗色值，选色器的局部试色优先。 */
+  /* 默认青紫也沿用选色器原值和两色中点，切换明暗主题时不改变动效的色相。 */
   [data-composer-surface-variant] {
-    --cg-ice: var(--cg-a, #007eaa);
-    --cg-lilac: var(--cg-b, #8247dc);
-    --cg-beam: var(--cg-mid, #355aea);
+    --cg-ice: var(--cg-a, #59eaff);
+    --cg-lilac: var(--cg-b, #d0a1ff);
+    --cg-beam: var(--cg-mid, #95c6ff);
     --cg-center: #ffffff;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root:not(.light, [data-theme="light"]) [data-composer-surface-variant]:not([data-theme="light"] *) {
-      --cg-ice: var(--cg-a, #5eeaff);
-      --cg-lilac: var(--cg-b, #ca98ff);
-      --cg-beam: var(--cg-mid, #82afff);
-      --cg-center: #f7ffff;
-    }
-  }
-  :is(:root.dark, [data-theme="dark"]) [data-composer-surface-variant]:not([data-theme="light"] *) {
-    --cg-ice: var(--cg-a, #5eeaff);
-    --cg-lilac: var(--cg-b, #ca98ff);
-    --cg-beam: var(--cg-mid, #82afff);
-    --cg-center: #f7ffff;
   }
   :is(
     [data-composer-surface-variant][data-composer-overflow]:not([data-composer-appearance="discussion"]),
@@ -43,9 +29,7 @@
     padding: var(--cg-width, 1px);
     mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
     mask-composite: exclude;
-    background:
-      var(--cg-orbit, none),
-      var(--cg-rail, var(--cg-preview-rail, linear-gradient(110deg, #16badc, #457bff 36%, #7665ff 66%, #b477f4)));
+    background: var(--cg-rail, var(--cg-preview-rail, linear-gradient(110deg, #16badc, #457bff 36%, #7665ff 66%, #b477f4)));
     animation: var(--cg-motion, none);
   }
 }

@@ -297,11 +297,21 @@ function runSession(name) {
     while (!closed && !removed && sessions.get(sid) === state && state.loading === key) {
       const text = appearance.stylesheet(ui.css, current);
       if (state.text === text) return true;
+      const animated = current.mode === 'animated';
       // 写入超时时也要允许恢复原样式，不能把上一次确认的内容当作当前内容。
       state.text = null;
       state.writing = request('CSS.setStyleSheetText', { styleSheetId:state.sheet, text }, sid);
       await state.writing;
-      if (state.loading === key) state.text = text;
+      if (state.loading !== key) return false;
+      state.text = text;
+      // 外部改设置时，整张样式表的替换不会引发 DOM 变更。仅在动效开关改变时
+      // 通知现有窗口，窗口自行读取当下生效的样式，以免较早的回复覆盖浮层预览。
+      if (state.controller && state.animated !== animated) {
+        void request('Runtime.callFunctionOn', {
+          objectId:state.controller, functionDeclaration:'function () { this.refreshMotion?.(); }', silent:true
+        }, sid).catch(() => {});
+      }
+      state.animated = animated;
     }
     return false;
   }
@@ -357,21 +367,26 @@ function runSession(name) {
       state.controller = result.objectId;
       requestUpgrade(sid, state);
       let reply = { speed:current.speed };
+      const receive = 'function (reply) { return this.next(reply); }';
+      let handler = receive;
       while (live()) {
         const next = await request('Runtime.callFunctionOn', {
-          objectId:state.controller, functionDeclaration: 'function (reply) { return this.next(reply); }',
+          objectId:state.controller, functionDeclaration:handler,
           arguments: [{ value: reply }], returnByValue: true, awaitPromise: true, silent: true
         }, sid, true);
         if (!live()) return;
         if (next.exceptionDetails || !next.result?.value) throw new Error('浮层连接中断');
-        if (next.result.value.kind === 'upgrade') {
+        const event = next.result.value;
+        // 首次读取时随设置一起交付本窗口版本的控件，复用消息通道，不额外往返。
+        handler = event.kind === 'read' && event.init === true ? state.ui.openPanel : receive;
+        if (event.kind === 'upgrade') {
           await upgrade(sid, state, key, live).catch(() => {});
           reply = { speed:current.speed, release:sessionRelease(state.ui.version) };
           continue;
         }
-        try { reply = await toolbarAction(next.result.value, sid); }
+        try { reply = await toolbarAction(event, sid); }
         catch (error) {
-          reply = { error: next.result.value.kind === 'status' ? '刷新失败，请重试' : error.message || '操作未完成。' };
+          reply = { error: event.kind === 'status' ? '刷新失败，请重试' : error.message || '操作未完成。' };
         }
       }
     } catch {

@@ -1,88 +1,157 @@
 'use strict';
 
-// 直接沿用蓄力演示的 launch，只有起止节点、取色、滚动跟随和清理交给插件。
-function launchGlowFlight(source, getBubble, count, palette, arrive, done, factor=1) {
-  const { target:bubble, rect:card }=getBubble();
+// 发送动效默认按 0.7 倍速播放。预览指定慢放时使用其绝对倍速，避免重复减速。
+function glowSendDurationFactor(previewFactor = 1) {
+  return previewFactor === 1 ? 1 / .7 : previewFactor;
+}
+
+// 首次发射才计算固定图形。不同消息只共享方向和比例，各自保留画布、颜色和动画进度。
+let glowFlightShapes;
+function makeGlowFlightShapes() {
+  // 聚气时的星芒，发射时逐渐隐入白芯。
+  const spikes=[
+    [1,.02],[.77,.31],[1.14,.94],[.35,.85],[.09,1.21],[-.38,.9],[-1.58,1.26],[-.97,.36],
+    [-1.83,.07],[-1.23,-.4],[-1.62,-1.28],[-.45,-.92],[-.08,-1.27],[.34,-.89],[1.03,-1.04],[.8,-.31]
+  ].map(([dx,dy],i,points)=>{
+    const angle=(i-.5)*2*Math.PI/points.length;
+    return {dx,dy,vx:Math.cos(angle),vy:Math.sin(angle)};
+  });
+  // 电弧由绕球的折线向后展开。每个折点都有自己的位移和粗细。
+  const arcs=[
+    [[.56,.38],[1.18,.63],[1.6,.98],[1.62,1.21],[1.87,1.43],[1.7,1.58],
+      [1.22,1.62],[1.01,1.96],[.76,2.03],[.22,1.77]],
+    [[.56,.45],[.83,.96],[.76,1.27],[.96,1.58],[.77,1.74],[.31,1.67],
+      [.04,1.99],[-.22,1.7],[-.52,1.6],[-.75,1.21]]
+  ];
+  const bends=arcs[0].map((_,i,points)=>{
+    const p=i/(points.length-1);
+    return { offset:.57*p, height:1.16+1.18*Math.sin(p*2.3), taper:Math.sin(p*Math.PI) };
+  });
+  const rays=Array.from({length:10},(_,i)=>{
+    const angle=(i+1)*Math.PI/5;
+    return { dx:Math.cos(angle),dy:Math.sin(angle),stretch:.42+(i*7%11)*.026 };
+  });
+  const intake=(length,step)=>Array.from({length},(_,i)=>({
+    dx:Math.cos(i*step),dy:Math.sin(i*step),delay:(i*5%13)*.026
+  }));
+  return { spikes,arcs,bends,rays,inner:intake(8,Math.PI/4),outer:intake(14,2.4) };
+}
+
+// 发送按钮聚气，能量弹飞向卡片，命中后交给气泡绕边。
+function launchGlowFlight(source, getBubble, count, palette, arrive, done, previewFactor=1, intake) {
+  const factor=glowSendDurationFactor(previewFactor);
+  const { target:bubble, rect:card, time:startTime }=getBubble();
   const canvas=document.createElement('canvas');
   canvas.className='cg-flight';
   canvas.setAttribute('aria-hidden','true');
   const ctx=canvas.getContext('2d');
   let frame,timeout,reveal,stopped=false;
+  function releaseCanvas() {
+    if (!canvas.isConnected) return;
+    canvas.width=canvas.height=1;
+    canvas.remove();
+  }
   function stop() {
     if (stopped) return;
     stopped=true;
     cancelAnimationFrame(frame);
     clearTimeout(timeout);
+    intake?.dispose();
     reveal?.cancel();
-    canvas.width=canvas.height=1;
-    canvas.remove();
+    releaseCanvas();
     done();
   }
   const clamp=v=>Math.max(0,Math.min(1,v));
-  const intensity=count=>2/Math.PI*Math.atan(Math.sqrt(count/14));
-  const q=intensity(count);
-  const amount=q*1.2, span=Math.min(card.width*.44,38+32*amount);
-  // 只覆盖实际轨迹。弧线最多横移 8px，粒子偏移不超过 41px，命中闪光会扩展到 1.5 倍。
-  const start=source.left+source.width/2, end=card.left+card.width/2;
-  const pad=Math.max(52,Math.ceil(span*1.5)+2);
-  const left=Math.floor(Math.min(start-52,end-pad)), top=card.bottom-30;
-  const width=Math.ceil(Math.max(start+52,end+pad)-left);
-  const height=Math.floor(source.top-top), cy=height-1, endY=card.bottom-top;
+  const smooth=v=>{ const u=clamp(v); return u*u*(3-2*u); };
+  // 按发送时的有效字数缩放：1 字取最小值，21 字达到增幅的一半，长文逐渐趋近上限。
+  const extra=Math.max(0,count-1);
+  const q=extra/(extra+20);
+  // 命中范围跟随字数变化。窄卡片限制横向扩散，避免碎光飞得太远。
+  const span=Math.min(34+79*q,24+card.width*.4), depth=20+26*q;
+  const burstDuration=250+186*q;
+  // 聚气和起飞共用按钮中心，避免发射点悬在按钮上方。
+  const x=source.left+source.width/2, cy=source.top+source.height/2;
+  const endX=card.left+card.width/2, endY=card.bottom;
   if (!ctx || cy<=endY) {
     frame=requestAnimationFrame(now=>{ arrive(now); stop(); });
     return stop;
   }
-  const scale=Math.min(2,Math.max(1,devicePixelRatio || 1),
-    Math.sqrt(1400000/(width*height)),4096/Math.max(width,height));
-  const x=start-left, endX=end-left;
-  const travel=cy-endY;
-  const pathX=p=>x+(endX-x)*p*p*(2.55-1.55*p)+128*p*p*(1-p)*(1-p);
-  const pathY=p=>cy-travel*p;
-  // 每次发送只量一次弧长，让光束在转弯时也沿路径持续加速。
-  const segments=64, lengths=new Float64Array(segments+1);
-  for (let i=1;i<=segments;i++) {
-    const dx=pathX(i/segments)-pathX((i-1)/segments);
-    lengths[i]=lengths[i-1]+Math.hypot(dx,travel/segments);
-  }
-  const distance=lengths[segments];
-  // 保留起步速度，单独降低加速度。拖尾仍按发射倍率采样。
-  const launchRate=1.7;
-  const initialSpeed=360*launchRate, acceleration=(2200+1200*q)*launchRate**2*.88;
-  const impactSpeed=Math.sqrt(initialSpeed**2+2*acceleration*distance);
-  // 短程也要看清起步和加速。把整条运动曲线拉到至少 180ms，光头和拖尾共用同一时钟。
-  const natural=2000*distance/(initialSpeed+impactSpeed);
-  const flight=Math.max(180,natural);
+  const distance=Math.hypot(endX-x,endY-cy);
+  // 近距离时按比例缩小整组尺寸，避免短程上限抹掉长短消息的差别。
+  const baseRadius=Math.min(15,Math.max(5,(distance-source.height/2)*.17));
+  const radius=baseRadius*(1+.46*q);
+  const buttonRadius=Math.min(source.width,source.height)/2;
+  const widthScale=.4+.11*q;
+  const tailScale=.71+.13*q;
+  // 聚气后拉长为尾焰，命中时白芯先消散，外焰和电弧随后追上。
+  const gather=182+54*q, release=108+40*q;
+  // 输入时已有的光点继续向球心汇聚，和聚气同时播放，不再等一轮吸入。
+  const absorbing=intake?.absorb(source,gather*factor);
+  const shapes=glowFlightShapes ??= makeGlowFlightShapes();
+  const { spikes,arcs,bends }=shapes;
+  const intakeRays=absorbing ? shapes.inner : shapes.outer;
+  const pulses=new Float64Array(spikes.length);
+  const knots=bends.map(()=>({}));
+  const durationFor=d=>Math.max(228,112+10.8*Math.sqrt(d)/(1+.12*q),d/2);
+  const flight=durationFor(distance);
   function distanceAt(ms) {
     if (ms>=flight) return distance;
-    const seconds=ms*(natural/flight)/1000;
-    return seconds*(initialSpeed+.5*acceleration*seconds);
+    const u=ms/flight;
+    return distance*u*(.78+.33*u-.11*u*u);
   }
-  function positionAt(ms,span=1) {
-    if (ms<=0) return 0;
-    const s=span*distanceAt(ms);
-    if (s>=distance) return 1;
-    let lo=0, hi=segments;
-    while (hi-lo>1) {
-      const mid=(lo+hi)>>1;
-      if (lengths[mid]<s) lo=mid;
-      else hi=mid;
-    }
-    return (lo+(s-lengths[lo])/(lengths[hi]-lengths[lo]))/segments;
-  }
-  canvas.width=Math.ceil(width*scale);
-  canvas.height=Math.ceil(height*scale);
   Object.assign(canvas.style, {
-    position:'fixed', left:left+'px', top:top+'px', width:width+'px', height:height+'px',
+    position:'fixed', left:'0', top:'0',
     pointerEvents:'none', zIndex:'2147483645', maxWidth:'none', maxHeight:'none', contain:'strict'
   });
+  // 画布只需装下同一帧的尾焰、电弧和碎光。长距离飞行、自动滚动时沿途移动复用。
+  const margin=72, pad=Math.max(margin,Math.ceil(span*1.5)+2);
+  const tailLimit=9.6, maxTail=Math.ceil(tailLimit*radius*1.22);
+  const edge=Math.max(margin,Math.ceil(4*radius)+2), hitPad=Math.max(edge,pad);
+  const maxWidth=Math.max(2*hitPad,maxTail+edge+hitPad)+2, maxHeight=maxTail+2*edge+2;
+  const left=Math.floor(Math.min(x-edge,endX-hitPad)), right=Math.ceil(Math.max(x+edge,endX+hitPad));
+  let w=Math.min(maxWidth,right-left);
+  let h=Math.min(maxHeight,Math.ceil(cy+edge)-Math.floor(endY-edge));
+  let minX, minY, clearX, clearY, clearW=0, clearH=0;
+  function sizeCanvas() {
+    const scale=Math.min(2,Math.max(1,devicePixelRatio || 1),
+      Math.sqrt(1400000/(w*h)),4096/Math.max(w,h));
+    canvas.width=Math.ceil(w*scale);
+    canvas.height=Math.ceil(h*scale);
+    canvas.style.width=w+'px';
+    canvas.style.height=h+'px';
+  }
+  function position(left,top) {
+    minX=left;
+    minY=top;
+    canvas.style.transform='translate('+left+'px,'+top+'px)';
+    const sx=canvas.width/w, sy=canvas.height/h;
+    ctx.setTransform(sx,0,0,sy,-left*sx,-top*sy);
+  }
+  function prepare(left,top,right,bottom) {
+    // 在上一帧的坐标系中清除旧像素，再移动画布。向外取整留住抗锯齿边缘。
+    if (clearW) ctx.clearRect(clearX,clearY,clearW,clearH);
+    clearX=Math.floor(left);
+    clearY=Math.floor(top);
+    clearW=Math.ceil(right)-clearX;
+    clearH=Math.ceil(bottom)-clearY;
+    if (clearX>=minX && right<=minX+w && clearY>=minY && bottom<=minY+h) return;
+    // 只有轨迹转向、原来的窄画布装不下时才扩容。
+    if (clearW>w || clearH>h) {
+      if (clearW>w) w=Math.max(clearW,maxWidth);
+      if (clearH>h) h=Math.max(clearH,maxHeight);
+      sizeCanvas();
+    }
+    position(clearX-Math.floor((w-clearW)/2),clearY-Math.floor((h-clearH)/2));
+  }
+  sizeCanvas();
+  position(x>endX ? right-w : left,Math.ceil(cy+edge)-h);
   document.body.append(canvas);
-  ctx.scale(canvas.width/width,canvas.height/height);
-  const { first:blue, second:violet, beam:indigo, center:white }=palette;
-  const colors=[blue,violet,indigo,white];
-  const trail=(34+80*amount+42*Math.log2(1+count/24))/launchRate;
-  const tailEnd=Math.max(trail,155/launchRate);
-  const fade=flight+Math.max(335,trail);
+  // 和吸入光点共用发送时的配色。两种原色绘制内外焰，中间色用于光晕，亮芯只做高光。
+  const { first, second, beam:middle, center:highlight }=palette;
+  const intakeColors=[second,first,middle];
+  const burstColors=[second,first,highlight];
   const lead=flight*.62, settle=340, duration=lead+settle;
+  const fade=flight+Math.max(settle,burstDuration);
   reveal=bubble.animate([
     {opacity:0,transform:'scale(.965)',easing:'ease-in-out'},
     {opacity:.86,transform:'scale(1)',offset:lead/duration,easing:'cubic-bezier(.24,.5,.32,1)'},
@@ -93,147 +162,390 @@ function launchGlowFlight(source, getBubble, count, palette, arrive, done, facto
   });
   // 气泡入场跟随实际飞行进度，命中时再播放回弹。
   reveal.pause();
+  const glows=new Map();
   function flare(px,py,rx,ry,ink,alpha) {
     if (alpha<=0 || rx<=0 || ry<=0) return;
+    if (!glows.has(ink)) {
+      const gradient=ctx.createRadialGradient(0,0,0,0,0,1);
+      gradient.addColorStop(0,ink);
+      gradient.addColorStop(1,ink+'00');
+      glows.set(ink,gradient);
+    }
     ctx.save();
     ctx.translate(px,py); ctx.scale(rx,ry);
     ctx.globalAlpha=clamp(alpha);
-    const g=ctx.createRadialGradient(0,0,0,0,0,1);
-    g.addColorStop(0,ink);g.addColorStop(1,'transparent');
-    ctx.fillStyle=g;
+    ctx.fillStyle=glows.get(ink);
     ctx.fillRect(-1,-1,2,2);
     ctx.restore();
   }
+  // 短消息只溅起几颗碎光，长消息增加尖焰和碎光的密度。
+  const tips=5+Math.round(7*q), shardCount=7+Math.round(22*q);
+  const shards=Array.from({length:shardCount},(_,i)=>{
+    const angle=Math.PI*(i+.18+(i*7%11)*.06)/shardCount;
+    const force=.66+(i*11%17)/38;
+    const delay=(i*5%17)*.01;
+    return {
+      dx:span*Math.cos(angle)*force*1.22, dy:depth*Math.sin(angle)*force,
+      delay, life:1-delay-(i*7%23)*.01, size:(1.25+(i*5%7)*.28)*(.8+.26*q),
+      ink:angle>Math.PI/2 ? first : second
+    };
+  });
   function scatter(ms) {
-    const t=clamp(ms/335), energy=1-t;
-    flare(0,0,span*(.5+t),12+10*t,violet,.88*energy*energy);
-    flare(0,0,span,5,blue,energy*energy);
-    flare(0,0,20,9,white,1-clamp(ms/130));
-    ctx.lineCap='round';
-    const n=10+Math.round(amount*8);
-    const p=1-energy**3, tail=Math.max(0,p-.29*energy);
-    ctx.globalAlpha=energy**1.45;
-    for (let i=0;i<n;i++) {
-      const theta=(i+.35)*Math.PI/n;
-      const power=.55+((i*7)%13)/27;
-      const dx=Math.cos(theta)*span*power, dy=Math.sin(theta)*(20+21*amount)*power;
-      ctx.strokeStyle=i%3===0?white:dx<0?blue:violet;
-      ctx.lineWidth=i%3===0?1.75:1.15;
+    // 爆闪、余光和碎片共用撞击进度，长消息的余光与碎片消散得更慢。
+    const progress=ms/burstDuration;
+    const flash=1-smooth((progress-.11)/.35);
+    const glow=1-smooth((progress-.1)/.45);
+    if (glow>0) {
+      const spread=1-(1-progress/.55)**3;
+      const w=span*(.19+.95*spread), h=depth*(.12+.84*spread);
+      flare(0,h*.53,w*1.2,h*.74,middle,(.38+.36*q)*glow);
+    }
+    if (flash>0) {
+      // 命中当帧就亮起，随后迅速撑开双色尖焰和亮芯。
+      const pop=.28+.72*(1-(1-clamp(progress/.22))**3);
+      flare(0,0,span*pop*1.23,9,first,flash);
+      flare(0,5,span*pop*.72,15,highlight,flash);
+      ctx.save();
+      ctx.translate(0,2);
+      ctx.scale(span*pop,depth*pop*1.14);
+      ctx.globalAlpha=flash;
+      // 三层尖焰只改变颜色和比例，共用本帧轮廓。
+      const outline=new Path2D();
+      outline.moveTo(-.25,-.17);
+      outline.lineTo(.25,-.17);
+      for (let i=0;i<=2*tips;i++) {
+        const angle=Math.PI*i/(2*tips);
+        const r=i%2 ? .26+.22*flash : 1-(i*3%7)*.055;
+        outline.lineTo(r*Math.cos(angle),r*Math.sin(angle));
+      }
+      outline.closePath();
+      for (const ink of burstColors) {
+        ctx.fillStyle=ink;
+        ctx.fill(outline);
+        ctx.scale(.82,.81);
+      }
+      ctx.restore();
+    }
+    // 尾焰收尽后，带亮尖的碎光继续飞行，末端下坠并淡出。
+    for (const {dx,dy,delay,life,size,ink} of shards) {
+      const p=clamp((progress-delay)/life);
+      if (p<=0 || p>=1) continue;
+      const head=1-(1-p)**3, tail=Math.max(0,head-.36*(1-p)**1.6);
+      const drop=8*p*p, x=dx*head, y=dy*head+drop;
+      const w=size*(1-p), nx=dy/depth*w, ny=-dx/span*w;
+      ctx.globalAlpha=smooth(p/.16)*(1-smooth((p-.4)/.6))*(1-.8*flash);
+      ctx.fillStyle=ink;
       ctx.beginPath();
-      ctx.moveTo(dx*tail,dy*tail+5*t*t);
-      ctx.lineTo(dx*p,dy*p+5*t*t);
-      ctx.stroke();
+      ctx.moveTo(dx*tail,dy*tail+drop);
+      ctx.lineTo(x+nx,y+ny);
+      ctx.lineTo(x-ny*2,y+nx*2);
+      ctx.lineTo(x-nx,y-ny);
+      ctx.fill();
+      ctx.fillStyle=highlight;
+      ctx.beginPath();
+      ctx.arc(x,y,w*.63,0,Math.PI*2);
+      ctx.fill();
     }
   }
-  // 四层光束共用中线和宽度曲线，每帧只采样一次，保留原来的 24 段曲线。
-  const steps=24, xs=new Float64Array(steps+1), ys=new Float64Array(steps+1);
-  const shape=Float64Array.from(xs,(_,i)=>Math.sin(i/steps*Math.PI)*(1.2-.85*i/steps));
-  function ribbon(half,ink,alpha,bend=0) {
-    ctx.globalAlpha=clamp(alpha);ctx.fillStyle=ink;
+  function crown(ink,base,peak) {
+    ctx.fillStyle=ink;
     ctx.beginPath();
-    ctx.moveTo(xs[0],ys[0]);
-    for (const side of [-1,1]) {
-      let prevX,prevY;
-      for (let i=1;i<=steps;i++) {
-        const k=side<0?i:steps-i;
-        const x=xs[k]+shape[k]*(bend+side*half), y=ys[k];
-        if (i>1) ctx.quadraticCurveTo(prevX,prevY,(prevX+x)/2,(prevY+y)/2);
-        prevX=x; prevY=y;
-      }
-      ctx.lineTo(prevX,prevY);
+    for (let i=0;i<spikes.length;i++) {
+      const {dx,dy,vx,vy}=spikes[i], pulse=pulses[i];
+      ctx.lineTo(vx*base,vy*base);
+      ctx.lineTo(dx*peak*pulse,dy*peak*pulse);
     }
+    ctx.closePath();
     ctx.fill();
   }
-  const strands=Array.from({length:4+Math.round(13*amount)},(_,i)=>({
-    dx:Math.sin(i*2.4)*(.4+.6*((i*7)%11)/10)*(9+26*amount),
-    lag:((i*17)%89)/launchRate, span:.34+((i*29)%57)/100,
-    ink:colors[i%4], size:i%3===0?1.9:1.1
-  }));
-  let last, t=0, shiftX=0, shiftY=0, delivered=false, impactOnly=false;
-  function advance(dt,dx,dy) {
-    const moveX=dx-shiftX, moveY=dy-shiftY;
-    if (t>=flight || Math.hypot(moveX,moveY)<.01) {
-      t+=dt;
-      shiftX=dx;
-      shiftY=dy;
-      return;
+  function lightning(index,r,reach,lift,alpha) {
+    if (alpha<=0) return;
+    const points=arcs[index], phase=t*.031+index*2.7;
+    const side=index ? 1 : -1;
+    const ink=index ? second : first;
+    const shift=.12+.13*lift+.06*Math.sin(phase*.53);
+    for (let i=0;i<points.length;i++) {
+      const [dx,dy]=points[i], angle=phase+i*2.3, pulse=Math.sin(angle);
+      const knot=knots[i], bend=bends[i];
+      knot.x=r*dx*(1-lift)+(r-(shift+bend.offset)*reach)*lift+.16*r*pulse;
+      knot.y=side*r*(dy*(1-lift)+bend.height*lift+.24*Math.cos(angle*.79));
+      knot.w=bend.taper*(.065+.037*pulse)*r;
+      if (i===3 || i===6) flare(knot.x,knot.y,r*1.25,r*.66,ink,.31*alpha);
     }
-    // 已飞过的距离不受滚动影响。只把目标的位移分给剩余路程，目标变远就延长飞行。
-    const p=positionAt(t), rx=endX-pathX(p), ry=endY-pathY(p);
-    const extra=Math.max(0,Math.hypot(rx+moveX,ry+moveY)-Math.hypot(rx,ry));
+    // 共用折线的两侧分别收尖，外层彩光比电芯略宽。
+    for (const edge of [3,1]) {
+      ctx.beginPath();
+      for (const {x,y,w} of knots) ctx.lineTo(x+w*edge*(1-lift),y+side*w*edge);
+      for (let i=knots.length-1;i>=0;i--) {
+        const {x,y,w}=knots[i];
+        ctx.lineTo(x-w*edge*(1-lift),y-side*w*edge);
+      }
+      ctx.fillStyle=edge===1 ? highlight : ink;
+      ctx.globalAlpha=edge===1 ? alpha : alpha*.4;
+      ctx.fill();
+    }
+  }
+  // 每一层从圆弧前缘连续画到分叉的尾焰。各层尖端错开，白芯始终短于外焰。
+  function flame(ink,reach,r,phase,alpha) {
+    if (alpha<=0) return;
+    const a=Math.sin(phase), b=Math.cos(phase*1.23), c=Math.sin(phase*.75+.9);
+    ctx.save();
+    ctx.scale(-reach,r);
+    ctx.globalAlpha=alpha;
+    ctx.fillStyle=ink;
+    ctx.beginPath();
+    ctx.moveTo(0,0);
+    ctx.bezierCurveTo(0,-.95,.14,-1.25,.32+.055*a,-1.8-.12*b);
+    ctx.lineTo(.21,-1.13);
+    ctx.lineTo(.46+.08*b,-1.47);
+    ctx.lineTo(.37,-1.04);
+    ctx.quadraticCurveTo(.51,-1.32,.8+.09*c,-1.2-.18*a);
+    ctx.lineTo(.63,-.84);
+    ctx.lineTo(.47,-.66);
+    ctx.lineTo(.65,-.63);
+    ctx.lineTo(.55,-.4);
+    ctx.bezierCurveTo(.77,-.59-.2*a,.83,-.13-.4*c,1+.05*b,-.12-.21*c);
+    ctx.quadraticCurveTo(.82,.08-.28*c,.57,.3+.13*a);
+    ctx.lineTo(.72,.62);
+    ctx.lineTo(.44,.57);
+    ctx.quadraticCurveTo(.61,.95,.83+.12*a,1.4+.18*b);
+    ctx.lineTo(.46,1.0);
+    ctx.lineTo(.59+.06*c,1.69);
+    ctx.lineTo(.2,1.06);
+    ctx.lineTo(.34+.05*b,1.79+.15*a);
+    ctx.bezierCurveTo(.12,1.22,0,.94,0,0);
+    ctx.fill();
+    ctx.restore();
+  }
+  function energy(r,reach,lift,impact) {
+    const progress=impact/release;
+    const collapse=smooth(progress);
+    const power=1-smooth(progress/.62);
+    // 只收窄聚气时的外层光晕，球心和电弧仍使用完整半径。
+    const halo=r*(1.92+.56*lift);
+    flare(0,0,halo,halo,second,.56*power);
+    flare(0,0,r*1.52,r*1.52,first,power);
+    // 撞击后前缘进入卡片，后面的焰尾和电弧保持速度，依次越过命中点。
+    if (impact>0) {
+      ctx.beginPath();
+      ctx.rect(-reach*1.2,-3*r,reach*1.2+2*r,6*r);
+      ctx.clip();
+      ctx.translate(reach*progress,0);
+      ctx.scale(1,1-.36*collapse);
+    }
+    const electric=smooth((t+gather)/(.68*gather))*(1-collapse);
+    lightning(0,r,reach,lift,electric);
+    lightning(1,r,reach,lift,electric);
+    if (lift<1) {
+      ctx.save();
+      ctx.scale(r,r);
+      for (let i=0;i<spikes.length;i++) pulses[i]=1+.1*Math.sin(t*.049+i*2.7);
+      ctx.globalAlpha=(1-lift)*power;
+      crown(second,.75,1.08);
+      crown(first,.66,.9);
+      ctx.restore();
+    }
+    if (lift>0) {
+      ctx.save();
+      ctx.translate(r,0);
+      const phase=t*.034;
+      flare(-reach*.31,0,reach*.62,r*1.95,middle,.64*lift*power);
+      flame(second,reach,r*1.04,phase,.74*lift*(1-collapse));
+      flame(second,reach*.92,r,phase+.5,lift*(1-collapse));
+      flame(first,reach*.81,r*.91,phase+1.2,lift*(1-smooth(progress/.81)));
+      ctx.translate(-r*.08*power,0);
+      flame(highlight,reach*(.52+.08*Math.sin(phase)),r*.59,phase+1.8,(1-(1-lift)**3)*power);
+      ctx.restore();
+    }
+    // 最后画亮芯，避免球形向尾焰过渡时被半透明的外焰压暗。
+    if (lift<1) {
+      ctx.scale(r,r);
+      ctx.globalAlpha=(1-lift)*power;
+      crown(highlight,.46,.57);
+    }
+  }
+  // 长短不一的放射光随聚气伸展。发射时只在起点爆开一次。
+  function rays(r,reach,alpha) {
+    if (alpha<=0) return;
+    ctx.save();
+    ctx.globalAlpha=alpha;
+    // 同色的五条星芒互不重叠，可以一次填充。
+    for (let group=0;group<2;group++) {
+      const width=group ? r*.09 : r*.22;
+      ctx.fillStyle=group ? second : first;
+      ctx.beginPath();
+      for (let i=group;i<shapes.rays.length;i+=2) {
+        const {dx,dy,stretch}=shapes.rays[i];
+        const length=r+(reach-r)*stretch;
+        ctx.moveTo(dx*r*.55+dy*width,dy*r*.55-dx*width);
+        ctx.lineTo(dx*length,dy*length);
+        ctx.lineTo(dx*r*.55-dy*width,dy*r*.55+dx*width);
+      }
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+  function charge(u,hitX,hitY) {
+    // 先汇聚成球，最后约四分之一拍压缩。出波的第一帧从同一半径接上。
+    const grow=smooth(u/.75), squeeze=smooth((u-.73)/.27);
+    const r=radius*(.2+.8*grow-.16*squeeze);
+    const halo=r*2.25;
+    const extent=Math.max(margin,4*r+2,buttonRadius+4);
+    prepare(x-extent,cy-extent,x+extent,cy+extent);
+    ctx.save();
+    ctx.translate(x,cy);
+    flare(0,0,halo,halo,middle,.85*(1-squeeze));
+    ctx.save();
+    ctx.rotate(-.32+u*.25);
+    // 有输入光点时只在按钮内补上最后一段。跨页面或快速提交时独立完成聚气。
+    const reach=absorbing ? buttonRadius : 50;
+    for (let i=0;i<intakeRays.length;i++) {
+      const {dx,dy,delay}=intakeRays[i];
+      const p=clamp((u-delay)/.67);
+      if (!p || p>=1) continue;
+      const alpha=Math.sin(p*Math.PI);
+      const d=r+Math.max(0,reach-r)*(1-p*p), wing=(absorbing ? 5 : 14)*alpha;
+      ctx.globalAlpha=alpha;
+      ctx.strokeStyle=intakeColors[i%3];
+      ctx.lineWidth=i%3===0 ? 1.6 : 1;
+      ctx.beginPath();
+      ctx.moveTo(d*dx,d*dy);
+      ctx.quadraticCurveTo((d-wing*.6)*dx-dy*3,(d-wing*.6)*dy+dx*3,(d-wing)*dx,(d-wing)*dy);
+      ctx.stroke();
+    }
+    rays(r,22+44*grow-40*squeeze,.85*Math.sin(u*Math.PI));
+    ctx.restore();
+    ctx.rotate(Math.atan2(hitY-cy,hitX-x));
+    energy(r,0,0,0);
+    ctx.restore();
+  }
+
+  // 速度线只在球的两侧短暂掠过，不在聊天区铺背景。
+  function speedLines(tip,r,alpha) {
+    if (alpha<=0) return;
+    for (let i=0;i<4;i++) {
+      const p=(t/142+i*.38)%1;
+      const head=tip-r*(3.2*p-.45), run=Math.min(head,r*(1.7+.3*i));
+      if (run<=0) continue;
+      const side=(i%2 ? -1 : 1)*r*(2.23+.28*i);
+      ctx.fillStyle=i%2 ? first : second;
+      ctx.globalAlpha=alpha*.76*Math.sin(Math.PI*p);
+      ctx.beginPath();
+      for (let j=-1;j<=1;j++) {
+        const y=side+j*2.7, dx=head-j*j*run*.24;
+        const w=j===0 ? 1.15 : .56;
+        ctx.moveTo(dx,y);
+        ctx.lineTo(dx-run*.48,y-w);
+        ctx.lineTo(dx-run*(j===0 ? 1 : .62),y);
+        ctx.lineTo(dx-run*.4,y+w);
+      }
+      ctx.fill();
+    }
+  }
+  function wave(hx,hy,hitY,sinceImpact) {
+    const length=Math.hypot(hx-x,hy-cy);
+    const lift=smooth(length/(radius*2.9));
+    const press=smooth(sinceImpact/65);
+    const r=radius*(.84+.38*smooth(t/flight));
+    const center=length-r*smooth(length/(2.2*r));
+    // 起飞时以弹体大小为主，飞远后按路程延长，避免短程长消息的尾焰拖回按钮。
+    const reach=Math.min(tailLimit*r,Math.hypot(2.55*r,tailScale*center));
+    // 起飞的放射光留在按钮上，随后只跟踪弹头至尾焰末端。命中时合并碎光范围。
+    const back=t<62 || length<=reach ? 1 : reach/length;
+    const tx=hx+(x-hx)*back, ty=hy+(cy-hy)*back;
+    const extent=Math.max(t<62 ? 43 : 0,(lift<1 ? 4 : 3)*r+2);
+    const spread=delivered ? Math.max(extent,pad) : extent;
+    const below=delivered ? Math.max(extent,64) : extent;
+    prepare(Math.min(hx-spread,tx-extent),Math.min(hy,ty)-extent,
+      Math.max(hx+spread,tx+extent),Math.max(hy+below,ty+extent));
+    ctx.save();
+    // 斜向命中时也让展开的波头抵住下沿，不遮住卡片里的字。
+    if (hitY<cy && hy-hitY<margin) {
+      ctx.beginPath();
+      ctx.rect(minX,hitY-1,w,minY+h-hitY+1);
+      ctx.clip();
+    }
+    ctx.translate(x,cy);
+    ctx.rotate(Math.atan2(hy-cy,hx-x));
+    if (t<62) rays(radius*.68,43,.52*Math.sin(Math.PI*t/62));
+    // 聚气时保持圆形，起飞后只收窄垂直于飞行方向的宽度。
+    ctx.scale(1,1-(1-widthScale)*lift);
+    // 两侧的速度线等弹体越过按钮边缘再浮现，避免扫过旁边的文字。
+    const streaks=smooth((center-buttonRadius)/buttonRadius);
+    speedLines(center,Math.min(19,r),lift*streaks*(1-press));
+    ctx.translate(center,0);
+    energy(r,reach,lift,sinceImpact);
+    ctx.restore();
+  }
+
+  let last=startTime, t=-gather, waveX=x, waveY=cy, delivered=false;
+  function advance(dt,hitX,hitY) {
+    if (t<0) {
+      t+=dt;
+      if (t<0) return;
+      intake?.dispose();
+      intake=null;
+      dt=t;
+      t=0;
+    }
+    // 只改变尚未走过的路程。卡片滚远时增加飞行时间，波头不会跟着整段跳走。
+    const dx=hitX-waveX, dy=hitY-waveY;
     const covered=distanceAt(t), remaining=Math.max(.001,distance-covered);
-    t+=dt*remaining/(remaining+extra);
+    const route=Math.max(distance,Math.hypot(hitX-x,hitY-cy));
+    const rate=(route/durationFor(route))/(distance/flight);
+    const pace=Math.min(1,rate*remaining/Math.max(remaining,Math.hypot(dx,dy)));
+    t=Math.min(flight,t+dt*pace);
     const step=t>=flight ? 1 : clamp((distanceAt(t)-covered)/remaining);
-    shiftX+=moveX*step;
-    shiftY+=moveY*step;
+    waveX+=dx*step;
+    waveY+=dy*step;
   }
   function paint(now) {
     if (stopped || document.hidden) return stop();
-    const live=getBubble(now)?.rect;
+    const sample=getBubble(now), live=sample?.rect;
     if (!live || live.bottom<=0 || live.bottom>innerHeight ||
         live.right<=0 || live.left>=innerWidth) return stop();
-    // 宿主提交消息时可能有一帧长布局，不把首次绘制前的等待算进飞行时间。
-    const dt=last==null?0:Math.max(0,now-last)/factor;
+    // 聚气或飞行时临时气泡可能被正式节点替换，沿用同一入场和回弹进度。
+    if (reveal.effect.target!==sample.target) reveal.effect.target=sample.target;
+    // 30 Hz 时每帧约 33 ms，按实际时间推进。只截断明显的卡顿，命中帧从零开始分流。
+    const elapsed=Math.max(0,now-last);
+    const dt=(delivered ? elapsed : Math.min(40,elapsed))/factor;
     last=now;
-    advance(dt,live.left+live.width/2-(left+endX),live.bottom-card.bottom);
+    const hitX=live.left+live.width/2, hitY=live.bottom;
+    if (delivered) t+=dt;
+    else advance(dt,hitX,hitY);
+    if (t>=fade) return stop();
     const sinceImpact=t-flight;
-    if (!delivered) {
+    // 短消息的碎光会早于回弹结束。立即释放画布，剩余回弹由浏览器自行播完。
+    if (sinceImpact>=burstDuration) {
+      releaseCanvas();
+      if (reveal.playState==='finished') return stop();
+      reveal.onfinish=reveal.oncancel=stop;
+      return;
+    }
+    // 入场延迟期间气泡始终透明，无需逐帧改写它的动画时间。
+    if (!delivered && sinceImpact>=-lead) {
       reveal.currentTime=t*factor;
       if (sinceImpact>=0) { delivered=true; reveal.play(); arrive(now); }
     }
-    if (t>=fade) return stop();
-    if (shiftX || shiftY || canvas.style.transform) {
-      canvas.style.transform='translate('+shiftX+'px,'+shiftY+'px)';
+    draw(sinceImpact,hitX,hitY);
+    frame=requestAnimationFrame(paint);
+  }
+  function draw(sinceImpact,hitX,hitY) {
+    if (t<=0) return charge(1+t/gather,hitX,hitY);
+    if (sinceImpact<release) {
+      wave(delivered ? hitX : waveX,delivered ? hitY : waveY,hitY,sinceImpact);
+    } else {
+      prepare(hitX-pad,hitY-24,hitX+pad,hitY+64);
     }
-    // 尾迹消失的第一帧仍清除整条轨迹，之后只清命中点周围。
-    if (impactOnly) ctx.clearRect(endX-pad,0,2*pad,endY+58);
-    else ctx.clearRect(0,0,width,height);
-    if (sinceImpact<tailEnd) {
-      // 用过去的位置画拖尾，速度越快，光束越长。撞击当帧交给卡片分流。
-      const a=positionAt(t), hx=pathX(a), y=pathY(a);
-      const tail=positionAt(t-trail);
-      const dissolve=1-clamp(sinceImpact/trail);
-      for (const s of strands) {
-        const v=clamp((t-s.lag)/(flight+55/launchRate));
-        if (v<=0 || v>=1) continue;
-        const p=positionAt(v*flight,s.span), px=pathX(p)+s.dx*Math.sin(v*1.8), py=pathY(p);
-        const prev=positionAt(v*flight-(10+12*amount)/launchRate,s.span);
-        ctx.globalAlpha=Math.sin(v*Math.PI)*.88;
-        ctx.strokeStyle=s.ink;ctx.lineWidth=s.size;ctx.lineCap='round';
-        ctx.beginPath();ctx.moveTo(px,py);ctx.lineTo(px+pathX(prev)-pathX(p)-s.dx*.08,pathY(prev));ctx.stroke();
-      }
-      const half=(3+7*amount)*1.2;
-      if (a>tail && dissolve>0) {
-        for (let i=0;i<=steps;i++) {
-          const p=a+(tail-a)*i/steps;
-          xs[i]=pathX(p);
-          ys[i]=pathY(p);
-        }
-        ribbon(half*2.3,indigo,.12*dissolve);
-        ribbon(half*1.42,violet,.67*dissolve,5*amount);
-        ribbon(half,blue,.98*dissolve,-4*amount);
-        ribbon(half*.42,white,dissolve);
-      }
-      const core=clamp((cy-y)/24)*(1-clamp(sinceImpact/60));
-      flare(hx,y,half*2,half*2,blue,.85*core);
-      flare(hx,y,half*.95,half,white,core);
+    if (delivered) {
       ctx.save();
-      ctx.translate(hx,y);
-      ctx.rotate(Math.atan2(pathX(a+.002)-pathX(a-.002),.004*travel));
-      ctx.strokeStyle=white;ctx.lineWidth=2.1;ctx.globalAlpha=1-clamp((a-.65)/.35);ctx.lineJoin='round';
-      ctx.beginPath();ctx.moveTo(-5,1);ctx.lineTo(0,-5);ctx.lineTo(5,1);ctx.stroke();
-      ctx.restore();
-    } else impactOnly=true;
-    if (delivered && sinceImpact<335) {
-      ctx.save();
-      ctx.translate(endX,endY);
+      ctx.translate(hitX,hitY);
       scatter(sinceImpact);
       ctx.restore();
     }
-    ctx.globalAlpha=1;
-    frame=requestAnimationFrame(paint);
   }
+  charge(0,endX,endY);
   frame=requestAnimationFrame(paint);
-  timeout=setTimeout(stop,(fade+1400)*factor);
+  timeout=setTimeout(stop,(gather+fade+1400)*factor);
   return stop;
 }

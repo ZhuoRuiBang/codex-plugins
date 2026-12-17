@@ -26,8 +26,9 @@ function mountSpeedCurve(root, appearance, { edit, flush }) {
   if (tree instanceof ShadowRoot) {
     make(head, 'slot').name = field.slot = 'cg-speed';
     const panel = root.closest('[popover]');
-    if (!panel) tree.host.append(field);
-    else panel.addEventListener('beforetoggle', e => {
+    // 按需加载时浮层可能已经打开，首轮无需等待下一次 beforetoggle。
+    if (!panel || panel.matches(':popover-open')) tree.host.append(field);
+    if (panel) panel.addEventListener('beforetoggle', e => {
       if (e.newState === 'open') tree.host.append(field);
       else {
         drag = null;

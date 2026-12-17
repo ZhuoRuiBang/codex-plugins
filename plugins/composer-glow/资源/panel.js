@@ -1,7 +1,7 @@
 'use strict';
 
-// 与工具栏一起在独立环境中执行。这里只创建控件，所有编辑都交给同一个保存队列。
-module.exports = function mountPanel(shadow, appearance, { edit, flush, onRefresh, preview, change }) {
+// 首次打开浮层时创建一次，后续编辑仍由工具栏的保存队列处理。
+module.exports = function mountPanel(panel, appearance, { edit, flush, onRefresh, preview, change, svg, arc }) {
   function element(parent, name, className, text) {
     const item = document.createElement(name);
     if (className) item.className = className;
@@ -17,29 +17,6 @@ module.exports = function mountPanel(shadow, appearance, { edit, flush, onRefres
     return b;
   }
   const label = (item, name) => item.setAttribute('aria-label', name);
-  const trigger = button(shadow, 'trigger');
-  label(trigger, '流光管理');
-  trigger.title = '流光管理';
-  trigger.setAttribute('aria-haspopup', 'dialog');
-  trigger.setAttribute('aria-expanded', 'false');
-  // 两段青紫圆弧和一颗星，尺寸与标题栏的分享图标相近。
-  function svg(parent, tagName, attrs) {
-    const item = document.createElementNS('http://www.w3.org/2000/svg', tagName);
-    for (const [key, val] of Object.entries(attrs)) item.setAttribute(key, val);
-    parent.append(item);
-    return item;
-  }
-  const mark = svg(trigger, 'svg', { viewBox:'0 0 20 20', fill:'none', 'aria-hidden':'true' });
-  const arc = { 'stroke-linecap':'round', 'stroke-width':'1.65' };
-  svg(mark, 'path', { ...arc, d:'M3.1 12.6A7.4 7.4 0 0 1 13.5 3.5', stroke:'light-dark(#1185a9,#67dffa)' });
-  svg(mark, 'path', { ...arc, d:'M16.9 7.4A7.4 7.4 0 0 1 6.5 16.5', stroke:'light-dark(#8351d0,#c59eff)' });
-  svg(mark, 'path', { d:'M10 5.5Q10.6 9.4 14.5 10Q10.6 10.6 10 14.5Q9.4 10.6 5.5 10Q9.4 9.4 10 5.5Z', fill:'currentColor' });
-
-  const panel = div(shadow, 'panel');
-  panel.popover = 'auto';
-  panel.setAttribute('role', 'dialog');
-  label(panel, '流光管理');
-  trigger.popoverTargetElement = panel;
   const bar = div(panel, 'bar');
   div(bar, 'title', '输入框流光');
   const note = div(bar, 'note');
@@ -114,5 +91,5 @@ module.exports = function mountPanel(shadow, appearance, { edit, flush, onRefres
   function renderInputs(draft, busy) {
     for (const update of inputs) update(draft, busy);
   }
-  return { trigger, panel, note, alert, reset, refresh, picker, renderInputs, updateRelease };
+  return { note, alert, reset, refresh, picker, renderInputs, updateRelease };
 };

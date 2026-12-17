@@ -1,4 +1,4 @@
-// 每次主循环检查前让 AppKit 刷新进程表，不依赖客户端是否发送启动通知。
+// 启动、退出和唤醒通知只用于提前结束等待，仍按实际进程核对客户端。
 ObjC.import('AppKit');
 const bundle = 'com.openai.codex';
 const home = ObjC.unwrap($.NSHomeDirectory());
@@ -141,6 +141,92 @@ function pause(seconds) {
   loop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(seconds));
 }
 
+function clientWaiter() {
+  // 与关机监听一样由系统收取通知，避免在启动、退出处理期间重入 opened。
+  const changes = $.NSMutableArray.alloc.init;
+  const center = workspace.notificationCenter;
+  let listening = false;
+  try {
+    if (Number(changes.count) !== 0) throw new Error('无法读取通知计数。');
+    for (const name of [$.NSWorkspaceDidLaunchApplicationNotification, $.NSWorkspaceDidTerminateApplicationNotification,
+      $.NSWorkspaceDidWakeNotification]) {
+      center.addObserverSelectorNameObject(changes, 'addObject:', name, null);
+    }
+    listening = true;
+  } catch {
+    center.removeObserver(changes);
+  }
+  return (seen, settling) => {
+    if (!listening) {
+      pause(seen && !settling ? 1 : 0.4);
+      return 'fallback';
+    }
+    try {
+      // 保留短于接管时限的兜底，避免无通知的启动、快速重开或休眠恢复时漏检。
+      if (settling) {
+        pause(0.4);
+        return 'settling';
+      }
+      const until = $.NSDate.dateWithTimeIntervalSinceNow(seen ? 2 : 1);
+      // JXA 可能把 NSUInteger 桥接为对象，显式比较数值，避免把空队列当成通知。
+      while (Number(changes.count) === 0 && until.timeIntervalSinceNow > 0) {
+        if (!loop.runModeBeforeDate($.NSDefaultRunLoopMode, until)) {
+          // 没有可处理的事件源时也不能空转。
+          $.NSThread.sleepForTimeInterval(Math.max(0, until.timeIntervalSinceNow));
+          break;
+        }
+      }
+      if (Number(changes.count) > 0) {
+        // 一次启动可能带来多条通知，合并后只核对一次，并给系统留出更新进程表的时间。
+        pause(0.08);
+        return 'notification';
+      }
+      return 'timeout';
+    } catch {
+      // 通知或运行循环不可用时恢复原来的检查频率。
+      center.removeObserver(changes);
+      listening = false;
+      pause(0.4);
+      return 'fallback';
+    } finally {
+      changes.removeAllObjects;
+    }
+  };
+}
+
+const paused = () => manifest && files.fileExistsAtPath(base + '/.plugin-paused');
+
+// 限时只读观察。只共享等待和查询，不调用接管、重开、卸载或常驻状态写入。
+function observeClients(seconds) {
+  if (!Number.isInteger(seconds) || seconds < 5 || seconds > 300)
+    throw new Error('观察时长应为 5 到 300 秒的整数。');
+  const emit = line => $.NSFileHandle.fileHandleWithStandardOutput.writeData(
+    $(line + '\n').dataUsingEncoding($.NSUTF8StringEncoding));
+  const info = $.NSProcessInfo.processInfo;
+  const wait = clientWaiter();
+  const counts = { notification:0, timeout:0, fallback:0, settling:0 };
+  const ids = () => clients().map(app => app.processIdentifier).sort().join(',');
+  let previous = ids(), changes = 0;
+  // 与常驻版一样核对安装标记。缺失时仍然只读，绝不调用 pluginMissing 的清理流程。
+  readBinding();
+  const start = info.systemUptime;
+  emit('READY ' + info.processIdentifier);
+  do {
+    const reason = wait(!!previous, previous.includes(','));
+    counts[reason]++;
+    if (manifest) {
+      files.fileExistsAtPath(manifest);
+      paused();
+    }
+    const current = ids();
+    if (current !== previous) changes++;
+    previous = current;
+  } while (info.systemUptime - start < seconds);
+  emit(JSON.stringify({ counts, changes, clients:previous ? previous.split(',').length : 0 }));
+  // 在采样端读取最后一组内核计数之前保持进程存活。
+  pause(0.5);
+}
+
 function preflight(info) {
   const result = command(starter, ['--prepare', info.name]);
   if (!result.ok) throw new Error('启动条件未通过。' + (result.text || '已有启动器正在运行。'));
@@ -171,7 +257,7 @@ function opened(app, uid) {
   pause(0.12);
   const list = clients();
   const current = list.length === 1 && list[0].processIdentifier === pid && inspect(list[0], uid);
-  if (leaving() || pluginMissing() || !current || !current.plain || !current.recent || current.name !== info.name)
+  if (leaving() || pluginMissing() || paused() || !current || !current.plain || !current.recent || current.name !== info.name)
     return report(prefix + '进程已变更或超过启动时间，取消接管。');
   report(prefix + '准备完成，正在请求正常退出。');
   retries.push(Date.now());
@@ -196,6 +282,7 @@ function opened(app, uid) {
 }
 
 function run(argv) {
+  if (argv.length === 2 && argv[0] === '--observe') return observeClients(Number(argv[1]));
   const uid = command('/usr/bin/id', ['-u']).text;
   if (!/^[1-9]\d*$/.test(uid)) throw new Error('请用当前 Mac 登录用户运行。');
   if (argv[0] === '--status') return describe(uid);
@@ -204,6 +291,7 @@ function run(argv) {
 
   workspace.notificationCenter.addObserverSelectorNameObject(
     shutdowns, 'addObject:', $.NSWorkspaceWillPowerOffNotification, null);
+  const waitForClient = clientWaiter();
   // 安装或更新时只记录已有实例。以后登录时，检查系统刚刚恢复的实例。
   const known = $.NSFileManager.defaultManager.fileExistsAtPath(base + '/ready.pid');
   const existing = clients();
@@ -215,16 +303,18 @@ function run(argv) {
   let ready = false;
   let multiple = false;
   while (true) {
-    pause(seen && ready ? 1 : 0.4);
+    // 首轮及时写入 ready.pid。多实例切换和插件换版期间继续快速复核。
+    waitForClient(seen, !ready || multiple || (missingSince && Date.now() - missingSince < 12000));
     try {
-      const list = clients();
       if (!ready) {
         report('已开始核对进程。' + describe(uid));
         write('ready.pid', $.NSProcessInfo.processInfo.processIdentifier);
         ready = true;
       }
       if (pluginMissing()) continue;
-      if (manifest && files.fileExistsAtPath(base + '/.plugin-paused')) {
+      const list = clients();
+      if (paused()) {
+        multiple = false;
         seen = list.length === 1 ? list[0].processIdentifier : 0;
         continue;
       }
