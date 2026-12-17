@@ -29,7 +29,7 @@ binding="$base/.plugin-owner"
 paused="$base/.plugin-paused"
 plugin_version=''
 plist="$agents/$label.plist"
-runtime=(watch.js launch.zsh glow.cjs resident.zsh
+runtime=(watch.js launch.zsh startup.cjs glow.cjs resident.zsh
          appearance.js preferences.cjs controls.cjs release.cjs
          effects.cjs composer-glow.css flow.css flow.js charge.css charge.js flight.js send.js
          toolbar.js toolbar.css panel.js palettes.js palettes.css curve.js curve.css)

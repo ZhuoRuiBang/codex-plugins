@@ -275,7 +275,8 @@ function opened(app, uid) {
       styledPID = Number(confirmation[1]);
       const entry = result.text.indexOf('右上角流光入口已就绪') !== -1
         ? '右上角流光入口已就绪。' : '启动时未确认右上角入口。';
-      return report('Codex PID ' + styledPID + ' 已接收流光样式。' + entry);
+      const notice = result.text.includes('未完成启动更新检查') ? '启动更新检查未完成，已使用本机版。' : '';
+      return report(notice + 'Codex PID ' + styledPID + ' 已接收流光样式。' + entry);
     }
   }
   if (!leaving()) report('未确认退出，本次不再尝试。');

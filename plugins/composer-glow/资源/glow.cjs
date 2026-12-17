@@ -5,11 +5,12 @@ const { join } = require('node:path');
 const { homedir } = require('node:os');
 const appearance = require('./appearance.js');
 const controls = require('./controls.cjs');
+const { safeFile } = require('./preferences.cjs');
 const { loadInterface, runtimeSignature } = require('./effects.cjs');
 const { initialVersion, sessionRelease, committedVersion } = require('./release.cjs');
 
 // 监听目录才能收到原子替换后的文件事件。只读取已安装的、有可信标记的配置。
-function observeInstallation(onChange, onRemoved, onUpdate) {
+function observeInstallation(onChange, onRemoved, onUpdate, client) {
   const base = join(homedir(), 'Library/Application Support/ComposerGlowCSS');
   const marker = join(base, '.owner');
   const file = join(base, '外观.json');
@@ -31,11 +32,13 @@ function observeInstallation(onChange, onRemoved, onUpdate) {
     const current = fs.lstatSync(path, { throwIfNoEntry: false });
     return current && current.dev === original.dev && current.ino === original.ino;
   };
-  let watcher, timeout, stopped = false, checkUpdate = true;
+  let watcher, timeout, downloads, settle, stopped = false, checkUpdate = true;
   function dispose() {
     if (stopped) return;
     stopped = true;
     clearTimeout(timeout);
+    clearTimeout(settle);
+    downloads?.close();
     watcher?.close();
     fs.unwatchFile(marker, load);
   }
@@ -70,6 +73,34 @@ function observeInstallation(onChange, onRemoved, onUpdate) {
   } catch {
     // 即使文件监听不可用，仍尝试读取启动时的偏好。
   }
+  // 已经打开的窗口也能提前准备 Codex 下载的新版。只响应版本目录变化，
+  // 不轮询市场。插件工具已完成同步时无需额外进程。
+  if (__dirname === base) {
+    const cache = join(homedir(), '.codex/plugins/cache/glow-local/composer-glow');
+    try {
+      downloads = fs.watch(cache, { persistent:false }, (event, version) => {
+        if (stopped || event !== 'rename' || !/^\d+\.\d+\.\d+$/.test(version)) return;
+        if (!fs.existsSync(join(cache, version))) return;
+        clearTimeout(settle);
+        settle = setTimeout(() => {
+          try {
+            if (stopped || !sameFile(base, directory) || !sameFile(marker, owner) || !installed()) return;
+            const ready = committedVersion();
+            if (!ready || ready === version || !fs.existsSync(join(cache, version, 'plugin.json'))) return;
+            const script = join(base, 'startup.cjs');
+            if (!safeFile(script)) return;
+            const child = spawn(process.execPath, [script, client, '--cached'], {
+              cwd:base, stdio:'ignore', detached:true
+            });
+            child.on('error', () => {});
+            child.unref();
+          } catch { /* 安装或卸载还未结束时保留当前会话。 */ }
+        }, 1500);
+        settle.unref();
+      });
+      downloads.on('error', () => downloads.close());
+    } catch { /* 沿用插件工具首次加载时的同步。 */ }
+  }
   // 整个目录被移除时，macOS 不一定向目录监听器送达最后一个文件的事件。
   fs.watchFile(marker, { persistent: false, interval: 2000 }, load);
   load();
@@ -83,10 +114,13 @@ if (process.argv[2] === '--session' && process.send) {
   console.error('请启用「输入框流光」插件后从官方图标打开 Codex。');
   process.exitCode = 1;
 } else {
-  const worker = spawn(process.execPath, [__filename, '--session', process.argv[2]], {
+  const locked = process.argv[3] === '--locked';
+  const worker = spawn(process.execPath, [__filename, '--session', ...process.argv.slice(2)], {
     detached: true,
-    stdio: ['ignore', 'ignore', 'ignore', 'ipc', 8] // 保留 launch.zsh 取得的会话锁
+    // fd 4 保留整个会话的锁。启动交接时，另把安装锁传给读取运行文件的子进程。
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc', 8, ...(locked ? [9] : [])]
   });
+  if (locked) fs.closeSync(9);
   worker.unref();
   let done = false;
   const deadline = setTimeout(() => report({
@@ -125,8 +159,23 @@ function runSession(name) {
     process.send(result, () => {});
   }
   if (!['ChatGPT', 'Codex'].includes(name)) return notify({ error: '请从官方图标打开 Codex。' });
-  const signature = runtimeSignature();
-  let active = loadInterface(initialVersion()), latest = active;
+  const locked = process.argv[4] === '--locked';
+  let signature, active;
+  try {
+    signature = runtimeSignature();
+    active = loadInterface(initialVersion());
+  } catch {
+    // 还没创建客户端。已接管的普通启动需恢复原应用，不能因资源损坏而丢掉窗口。
+    if (locked) {
+      const original = spawn('/usr/bin/open', ['-a', '/Applications/' + name + '.app', '--args', '--composer-glow-recovery'],
+        { stdio:'ignore' });
+      original.on('error', () => {});
+    }
+    return notify({ error:'无法加载流光运行文件。' });
+  } finally {
+    if (locked) fs.closeSync(5); // 快照就绪，允许同步和保存偏好。
+  }
+  let latest = active;
   const executable = '/Applications/' + name + '.app/Contents/MacOS/' + name;
   const app = spawn(executable, ['--remote-debugging-pipe'], {
     stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe']
@@ -177,7 +226,7 @@ function runSession(name) {
     if (source) return apply(source);
   }
   // 插件卸载清理最后移除安装标记，所有已连接窗口随之撤回样式和按钮。
-  const stopWatching = observeInstallation(setAppearance, deactivate, updateInterface);
+  const stopWatching = observeInstallation(setAppearance, deactivate, updateInterface, name);
 
   function close() {
     if (closed) return;

@@ -21,7 +21,7 @@ function readAsset(name) {
 // 只有启动、连接和偏好处理代码均未变化时，才允许旧会话加载新的界面资源。
 function runtimeSignature() {
   const hash = createHash('sha256');
-  for (const name of ['launch.zsh', 'resident.zsh', 'watch.js', 'glow.cjs', 'release.cjs',
+  for (const name of ['launch.zsh', 'startup.cjs', 'resident.zsh', 'watch.js', 'glow.cjs', 'release.cjs',
     'controls.cjs', 'preferences.cjs', 'appearance.js', 'effects.cjs']) {
     hash.update(readAsset(name)).update('\0');
   }
