@@ -8,7 +8,7 @@ const controls = require('./controls.cjs');
 const { base, safeFile } = require('./preferences.cjs');
 const { loadInterface, runtimeSignature } = require('./effects.cjs');
 const { initialVersion, sessionRelease, committedVersion } = require('./release.cjs');
-const { latestStable, newer, updateBlocker, installStable } = require('./startup.cjs');
+const { latestStable, newer, updateBlocker, installStable, prefetchOnExit } = require('./startup.cjs');
 let installing;
 
 // 监听目录才能收到原子替换后的文件事件。只读取已安装的、有可信标记的配置。
@@ -243,10 +243,14 @@ function runSession(name) {
     output.destroy();
     input.destroy();
   }
-  app.once('exit', () => {
+  app.once('exit', (code, signal) => {
     // 手动下载可能还在收尾。应用确实退出后立即交还会话锁，下一次启动不用等下载超时。
     fs.closeSync(4);
     close();
+    // 只有正式接管的主程序正常结束才检查。关闭窗口、管道断开、单次预览均不触发。
+    if (locked && code === 0 && !signal && !removed && !installing) {
+      void prefetchOnExit(name, active.version).catch(() => { /* 下次启动仍会检查。 */ });
+    }
   });
   output.on('error', close);
   input.on('error', close);

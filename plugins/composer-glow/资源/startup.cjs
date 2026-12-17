@@ -1,6 +1,6 @@
 'use strict';
 
-// 启动、已下载版本同步和浮层手动更新共享校验。仅查询版本不会触发安装。
+// 退出预下载、启动检查、已下载版本同步和浮层手动更新共享校验。
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
 const { homedir } = require('node:os');
@@ -54,15 +54,16 @@ function stableMarket() {
 
 // 只读探测超时连同自己的 Git 子进程一起结束。写入中的 Codex 命令可以收尾，
 // 一旦超时，本次启动不再接着执行下一步，也不强制中断安装器的回滚。
-function run(command, args, timeout, write = false) {
+function run(command, args, timeout, write = false, lock) {
   return new Promise((resolve, reject) => {
     const env = {
       ...process.env, PATH:'/usr/bin:/bin:/usr/sbin:/sbin', CODEX_HOME:codex,
       GIT_TERMINAL_PROMPT:'0', GIT_ASKPASS:'/usr/bin/false', GIT_HTTP_LOW_SPEED_LIMIT:'1', GIT_HTTP_LOW_SPEED_TIME:'5'
     };
-    const child = spawn(command, args, {
-      cwd:home, env, detached:true, stdio:['ignore', write ? 'ignore' : 'pipe', 'ignore']
-    });
+    const stdio = ['ignore', write ? 'ignore' : 'pipe', 'ignore'];
+    // 市场写入即使超时也允许自行收尾。写入进程退出前，下一轮不能重复下载。
+    if (lock !== undefined) stdio.push(lock);
+    const child = spawn(command, args, { cwd:home, env, detached:true, stdio });
     let output = '';
     const timer = setTimeout(() => {
       if (!write && child.pid && child.exitCode === null && child.signalCode === null) {
@@ -106,15 +107,15 @@ async function latestStable() {
 
 class UpdateError extends Error {}
 
-function updateSource(manual) {
-  if (manual && (__dirname !== base || (process.env.CODEX_HOME && process.env.CODEX_HOME !== codex)))
+function updateSource(requireDefaultHome) {
+  if (requireDefaultHome && (__dirname !== base || (process.env.CODEX_HOME && process.env.CODEX_HOME !== codex)))
     throw new UpdateError('请在已安装的流光中更新');
   if (fs.existsSync(join(base, '.plugin-paused'))) throw new UpdateError('请先恢复自动加载');
   try { return stableMarket(); }
   catch { throw new UpdateError('市场未跟随官方 main'); }
 }
 
-// 仅在用户查到新版时解释为何不能安装。提交更新时仍要重新核对。
+// 先判断是否允许更新，写入前仍要重新核对。
 function updateBlocker() {
   try { updateSource(true); }
   catch (error) { return error.message; }
@@ -124,27 +125,63 @@ function updateBlocker() {
 async function installStable(target, version) {
   if (!validVersion(version)) throw new UpdateError('请重新检查版本');
   try {
-    return await update(target, false, version);
+    return await update(target, 'manual', version);
   } catch (error) {
     if (error instanceof UpdateError) throw error;
     throw new UpdateError('更新未完成，请稍后重试');
   }
 }
 
-async function update(target, cachedOnly, expected) {
-  const manual = expected !== undefined;
+async function prefetchOnExit(target, version) {
+  if (__dirname !== base || !version || committedVersion() !== version || updateBlocker()) return;
+  // 只判断本次接管的客户端是否已重开，避免把同时运行的独立 ChatGPT 也算进来。
+  const executable = '/Applications/' + target + '.app/Contents/MacOS/' + target;
+  await new Promise(resolve => setTimeout(resolve, 350));
+  const processes = await run('/bin/ps', ['-U', String(process.getuid()), '-ww', '-o', 'comm='], 1200);
+  if (!processes || processes.split('\n').some(path => path.trim() === executable)) return;
+  if (committedVersion() === version) await update(target, 'prefetch');
+}
+
+async function update(target, mode, expected) {
+  const manual = mode === 'manual';
   if (__dirname !== base || !['ChatGPT', 'Codex'].includes(target)) {
     if (manual) throw new UpdateError('请在已安装的流光中更新');
     return;
   }
+  if (mode === 'cached') return prepare(target, mode);
+
+  // 下载锁独立于会话锁和安装锁。退出时不排队，启动时最多等两秒，忙时只用现有缓存。
+  const file = safeFile(__filename);
+  if (!file) throw new UpdateError('更新程序不可用');
+  const fd = fs.openSync(__filename, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  try {
+    const wait = mode === 'startup' ? 2 : 0;
+    try {
+      await run('/usr/bin/lockf', ['-s', '-t', String(wait), '3'], wait * 1000 + 1000, false, fd);
+    } catch {
+      if (manual) throw new UpdateError('正在更新，请稍后重试');
+      if (mode === 'startup') return await prepare(target, 'cached');
+      return;
+    }
+    const held = fs.fstatSync(fd), current = safeFile(__filename);
+    if (!current || file.ino !== held.ino || file.dev !== held.dev ||
+        current.ino !== held.ino || current.dev !== held.dev) throw new UpdateError('请重新检查版本');
+    return await prepare(target, mode, expected, fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+async function prepare(target, mode, expected, lock) {
+  const manual = mode === 'manual', prefetch = mode === 'prefetch';
   const cli = '/Applications/' + target + '.app/Contents/Resources/codex-cli/bin/codex';
   const current = helperVersion();
   const start = performance.now();
-  let deadline = start + (manual ? 40000 : 3000);
+  let deadline = start + (manual ? 40000 : prefetch ? 8000 : 3000);
   function request(command, args, write = false) {
     const remaining = deadline - performance.now();
     if (remaining < 100) throw new Error();
-    return run(command, args, remaining, write);
+    return run(command, args, remaining, write, write ? lock : undefined);
   }
   function check() {
     inspectInstallation(true);
@@ -154,7 +191,8 @@ async function update(target, cachedOnly, expected) {
         (local !== current || read(join(base, '.ui-ready'), 128) !== current))) {
       throw new UpdateError('正在同步，请稍后再试');
     }
-    return updateSource(manual);
+    if (prefetch && committedVersion() !== current) throw new UpdateError('流光状态已变化');
+    return updateSource(manual || prefetch);
   }
   async function installed() {
     const json = await request(cli, ['plugin', 'list', '--marketplace', 'glow-local', '--json']);
@@ -166,7 +204,7 @@ async function update(target, cachedOnly, expected) {
       throw new UpdateError('请检查插件来源和启用状态');
     }
     const revision = check();
-    if (manual && plugin.version !== expected && (helperVersion() === expected || !newer(expected, plugin.version))) {
+    if (expected && plugin.version !== expected && (helperVersion() === expected || !newer(expected, plugin.version))) {
       throw new UpdateError('本机版本已变化，请重新检查');
     }
     return { version:plugin.version, revision };
@@ -183,12 +221,18 @@ async function update(target, cachedOnly, expected) {
 
   const original = check();
   let plugin = await installed();
-  if (manual) {
-    if (current !== expected && !newer(expected, current)) throw new UpdateError('请重新检查版本');
+  if (manual || prefetch) {
+    if (manual && current !== expected && !newer(expected, current)) throw new UpdateError('请重新检查版本');
+    if (prefetch && newer(current, plugin.version)) return;
     const timeout = Math.min(10000, deadline - performance.now());
     if (timeout < 100) throw new UpdateError('更新超时，请重试');
     const stable = await stableRelease(timeout).catch(() => { throw new UpdateError('无法核对稳定版，请重试'); });
-    if (stable.version !== expected) throw new UpdateError('稳定版已变化，请重新检查');
+    if (prefetch) {
+      // 缓存可能比当前会话新，也可能落后于刚发布的稳定版。只补齐缺少的更新。
+      if (!newer(stable.version, plugin.version)) return;
+      expected = stable.version;
+      deadline = start + 30000;
+    } else if (stable.version !== expected) throw new UpdateError('稳定版已变化，请重新检查');
     // 联网期间本机插件也可能已更新。刷新前再核对，已下载的版本直接复用。
     plugin = await installed();
     if (plugin.revision !== stable.revision) plugin = await refresh();
@@ -199,7 +243,9 @@ async function update(target, cachedOnly, expected) {
     if (plugin.version !== expected || plugin.revision !== stable.revision) {
       throw new UpdateError('未能安装，请重新检查');
     }
-  } else if (!cachedOnly && plugin.version === current) {
+    // 退出期间只准备 Codex 插件缓存。同步会重启常驻监听，留给下次启动交接。
+    if (prefetch) return;
+  } else if (mode === 'startup' && plugin.version === current) {
     if (!newer(manifest(source), current)) {
       // 只查询 main 的提交号。检查期间 Codex 也可能已经更新了市场。
       const head = await request('/usr/bin/git', ['ls-remote', '--exit-code', '--refs', repo, 'refs/heads/main']);
@@ -243,6 +289,7 @@ async function update(target, cachedOnly, expected) {
 }
 
 if (require.main === module) {
-  update(process.argv[2], process.argv[3] === '--cached').catch(() => { process.exitCode = 1; });
+  const mode = process.argv[3] === '--cached' ? 'cached' : 'startup';
+  update(process.argv[2], mode).catch(() => { process.exitCode = 1; });
 }
-module.exports = { latestStable, newer, updateBlocker, installStable };
+module.exports = { latestStable, newer, updateBlocker, installStable, prefetchOnExit };
