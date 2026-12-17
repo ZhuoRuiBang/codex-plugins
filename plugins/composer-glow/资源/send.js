@@ -406,7 +406,7 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
         current.querySelector('[data-composer-body][data-composer-layout]') || current;
       const origin = home ? launchPoint(current) : originAt(now);
       if (!origin) return retryLayout();
-      // 底边一露出就发射，后续自动滚动由能量弹跟随。
+      // 先确认底边进入可见区域，后续自动滚动由能量弹跟随。
       const bounds = clip?.getBoundingClientRect();
       const top = bounds ? bounds.bottom + 1 : body.getBoundingClientRect().top;
       const limit = Math.min(origin.top - 12, top > 0 ? top : innerHeight);
@@ -422,6 +422,12 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
         // 只有结构变化时才重查屏外目标，滚动帧不重复扫描整段对话。
         if (recheck && queue && !clip) locate();
         return retryLayout();
+      }
+      // 宿主可能先给气泡占位，再淡入整行。完全透明时留在按钮聚气，
+      // CSS 动画不触发节点变化，继续检查直到可见或本次发送等待超时。
+      if (target.checkVisibility?.({opacityProperty:true,visibilityProperty:true,contentVisibilityAuto:true}) === false) {
+        prime(now);
+        return schedule();
       }
       sample = { time:now, target, rect };
       finish(true);

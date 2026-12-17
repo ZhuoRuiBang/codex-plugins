@@ -551,8 +551,8 @@ function createGlowFlight(source,count,palette,previewFactor,intake,pool) {
   const config={palette,q,initialRadius,gather,burstDuration,factor,absorbing};
   const plan={x:source.left+source.width/2,cy:source.top+source.height/2,buttonRadius,
     radius:initialRadius,span:34+79*q,pad:0,joined:0,progress:0,fired:false};
-  let canvas,job,draw,drawFrame,frame,timeout,hold,reveal,getBubble,arrive,done;
-  let stopped=false,delivered=false,lead,speed;
+  let canvas,job,draw,drawFrame,frame,timeout,hold,reveal,rebound,getBubble,arrive,done;
+  let stopped=false,delivered=false,speed;
   function releaseCanvas() {
     cancelAnimationFrame(drawFrame);
     job?.stop();
@@ -568,6 +568,7 @@ function createGlowFlight(source,count,palette,previewFactor,intake,pool) {
     intake?.dispose();
     hold?.cancel();
     reveal?.cancel();
+    rebound?.cancel();
     releaseCanvas();
     done?.();
   }
@@ -660,30 +661,21 @@ function createGlowFlight(source,count,palette,previewFactor,intake,pool) {
     }
     frame=requestAnimationFrame(grow);
   }
-  function syncReveal(now,bubble) {
-    // 滚动拉长航程时保留已经显现的比例，只改变剩余时间，避免气泡变暗或消失。
-    if (reveal) {
-      const progress=(now-reveal.startTime)/lead;
-      if (progress<=0) {
-        reveal.startTime=plan.hit-lead;
-        return;
-      }
-      if (progress>=1) return;
-      lead=Math.max(1,(plan.hit-now)/(1-progress));
-    } else lead=(plan.hit-plan.launch)*.62;
-    const duration=lead+settle*factor;
-    const keys=[
-      {opacity:0,transform:'scale(.965)',easing:'ease-in-out'},
-      {opacity:.86,transform:'scale(1)',offset:lead/duration,easing:'cubic-bezier(.24,.5,.32,1)'},
-      {opacity:1,transform:'scaleY(1.025)',offset:(lead+114*factor)/duration,easing:'ease-in-out'},
-      {opacity:1,transform:'scale(1)'}
-    ].map(key=>({ ...key,transformOrigin:'50% 100%' }));
-    if (reveal) {
-      reveal.effect.setKeyframes(keys);
-      reveal.effect.updateTiming({duration});
-    } else reveal=bubble.animate(keys,{duration,easing:'linear',fill:'backwards'});
-    // 在起飞前交给浏览器排好入场和回弹，不等主线程收到命中通知。
-    reveal.startTime=plan.hit-lead;
+  function revealBubble(bubble,now) {
+    // 目标一就位就显示文字。聚气已提前开始时，入场只用剩下的时间，起飞前完全显形。
+    const transformOrigin='50% 100%';
+    reveal=bubble.animate([
+      {opacity:.45,transform:'scale(.965)',transformOrigin},
+      {opacity:1,transform:'scale(1)',transformOrigin}
+    ],{duration:Math.min(110*factor,plan.launch-now),easing:'ease-out',fill:'both'});
+    reveal.startTime=now;
+    // 单独排好命中回弹。滚动只校准回弹时刻，避免气泡重新变暗。
+    rebound=bubble.animate([
+      {transform:'scaleY(1)',transformOrigin,easing:'cubic-bezier(.24,.5,.32,1)'},
+      {transform:'scaleY(1.025)',transformOrigin,offset:114/settle,easing:'ease-in-out'},
+      {transform:'scaleY(1)',transformOrigin}
+    ],{duration:settle*factor});
+    rebound.startTime=plan.hit;
   }
   const durationFor=d=>factor*Math.max(228,112+10.8*Math.sqrt(d)/(1+.12*q),d/2);
   function retarget(rect,now) {
@@ -703,7 +695,7 @@ function createGlowFlight(source,count,palette,previewFactor,intake,pool) {
       const crossed=endY>=plan.fromY && remaining<=Math.min(plan.radius,rect.width/2);
       plan.hit=plan.at+(crossed || !speed ? 0 : remaining/speed);
       // 只有目标移动才校准。微小的滚动和小数像素抖动无需重排时间轴。
-      if (Math.abs(reveal.startTime+lead-plan.hit)>20) syncReveal(now);
+      if (Math.abs(rebound.startTime-plan.hit)>20) rebound.startTime=plan.hit;
     }
     plan.endX=endX;
     plan.endY=endY;
@@ -714,7 +706,10 @@ function createGlowFlight(source,count,palette,previewFactor,intake,pool) {
     const sample=getBubble(frameTime), live=sample?.rect;
     if (!live || live.bottom<=0 || live.bottom>innerHeight ||
         live.right<=0 || live.left>=innerWidth) return stop();
-    if (reveal.effect.target!==sample.target) reveal.effect.target=sample.target;
+    if (reveal.effect.target!==sample.target) {
+      reveal.effect.target=sample.target;
+      rebound.effect.target=sample.target;
+    }
     // 页面线程刚恢复时，帧时间戳可能早于 Worker 已经画出的命中帧。
     const now=performance.now();
     if (intake && now>=plan.launch-.22*gather*factor) {
@@ -729,8 +724,8 @@ function createGlowFlight(source,count,palette,previewFactor,intake,pool) {
     }
     if (elapsed>=burstDuration*factor) {
       releaseCanvas();
-      if (reveal.playState==='finished' || elapsed>=settle*factor) return stop();
-      reveal.onfinish=reveal.oncancel=stop;
+      if (rebound.playState==='finished' || elapsed>=settle*factor) return stop();
+      rebound.onfinish=rebound.oncancel=stop;
       return;
     }
     frame=requestAnimationFrame(track);
@@ -761,7 +756,7 @@ function createGlowFlight(source,count,palette,previewFactor,intake,pool) {
       fromX:plan.x,fromY:plan.cy,joined:Math.max(0,1-(launch-now)/(gather*factor)),
       radius:Math.min(15,Math.max(5,(distance-origin.height/2)*.17))*radiusScale,
       span,pad:Math.max(72,Math.ceil(span*1.5)+2)});
-    syncReveal(now,bubble);
+    revealBubble(bubble,now);
     present();
     if (stopped) return;
     frame=requestAnimationFrame(track);
