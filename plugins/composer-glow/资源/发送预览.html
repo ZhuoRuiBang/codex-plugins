@@ -20,9 +20,10 @@
   button:disabled { cursor:default; opacity:.55 }
   :focus-visible { outline:2px solid #85f5ce; outline-offset:3px }
   .rates { padding:3px; gap:0; border-radius:12px; background:#1c1f20; font-variant-numeric:tabular-nums }
-  .track { height:clamp(200px,100svh - 340px,390px); display:grid; align-content:start; justify-items:end; padding-top:18px; box-sizing:border-box }
-  .bubble { margin:0; padding:10px 16px; background:#292c2d; border-radius:19px; font-size:15px; overflow-wrap:anywhere;
-    max-width:min(72%,440px); max-height:min(6em,22svh); overflow:auto; scrollbar-width:thin; white-space:pre-wrap }
+  .track { height:clamp(194px,100svh - 340px,310px); display:grid; align-content:center; justify-items:end;
+    padding-bottom:clamp(48px,11svh,76px); box-sizing:border-box }
+  .bubble { margin:0; padding:7px 15px; background:#292c2d; border-radius:18px; font-size:15px; line-height:1.4; overflow-wrap:anywhere;
+    max-width:min(72%,440px); max-height:min(5.6em,22svh); overflow:auto; scrollbar-width:thin; white-space:pre-wrap }
   .composer { position:relative; background:#242627; padding:16px; border-radius:23px }
   textarea { display:block; box-sizing:border-box; width:100%; padding:0 4px; border:0; background:none; font:inherit; font-size:16px;
     line-height:1.5; color:inherit; caret-color:#63e6b3; resize:none; scrollbar-color:#617770 transparent; scrollbar-width:thin }

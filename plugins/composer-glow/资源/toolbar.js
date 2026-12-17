@@ -47,9 +47,9 @@ module.exports = function mountToolbar(appearance, css, replacing) {
     refreshQueued = true;
     flush();
   }
-  let checkQueued = false, checkToken = 0, checkTimer = 0;
-  function onCheck() {
-    checkQueued = true;
+  let versionRequest, checkToken = 0, checkTimer = 0;
+  function onCheck(version) {
+    versionRequest = version ? { kind:'installVersion', version } : { kind:'checkVersion' };
     flush();
   }
   function versionResult(token, info, local) {
@@ -61,7 +61,8 @@ module.exports = function mountToolbar(appearance, css, replacing) {
       controls.updateRelease(release, upgradeRequested);
     }
     controls.showVersion(info);
-    if (!isOpen()) controls.clearResult();
+    // 用户收起浮层后安装继续。失败信息保留到下次打开，便于重试。
+    if (!isOpen() && !info?.error) controls.clearResult();
   }
 
   let upgradeRequested = false;
@@ -194,12 +195,14 @@ module.exports = function mountToolbar(appearance, css, replacing) {
         refreshQueued = false;
         return submit({ kind:'status' });
       }
-      if (checkQueued) {
-        checkQueued = false;
+      if (versionRequest) {
+        const action = versionRequest;
+        versionRequest = null;
         const token = ++checkToken;
-        // Git 自身限时 5 秒。若回传中断，仍允许再次点击。
-        checkTimer = setTimeout(() => versionResult(token, null), 7000);
-        return submit({ kind:'checkVersion', token });
+        // 安装需要刷新市场并等待辅助程序就绪。只为这次操作设置超时，不轮询。
+        checkTimer = setTimeout(() => versionResult(token, action.version
+          ? { error:'更新超时，请重新检查' } : null), action.version ? 75000 : 7000);
+        return submit({ ...action, token });
       }
     }
     render(message);
@@ -272,8 +275,8 @@ module.exports = function mountToolbar(appearance, css, replacing) {
           controls.alert.textContent = '未能保存，已恢复上次设置。请重新调整。';
           refreshQueued = false;
         }
-      } else if (last?.kind === 'checkVersion') {
-        if (reply?.error) versionResult(last.token, null);
+      } else if (last?.kind === 'checkVersion' || last?.kind === 'installVersion') {
+        if (reply?.error) versionResult(last.token, { error:reply.error });
       } else if (last?.kind === 'status') {
         if (reply?.status === '运行正常') message = reply.status;
         else controls.alert.textContent = reply?.status || '刷新失败，请重试。';

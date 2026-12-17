@@ -5,14 +5,14 @@ const { join } = require('node:path');
 const { homedir } = require('node:os');
 const appearance = require('./appearance.js');
 const controls = require('./controls.cjs');
-const { safeFile } = require('./preferences.cjs');
+const { base, safeFile } = require('./preferences.cjs');
 const { loadInterface, runtimeSignature } = require('./effects.cjs');
 const { initialVersion, sessionRelease, committedVersion } = require('./release.cjs');
-const { latestStable, newer } = require('./startup.cjs');
+const { latestStable, newer, updateBlocker, installStable } = require('./startup.cjs');
+let installing;
 
 // 监听目录才能收到原子替换后的文件事件。只读取已安装的、有可信标记的配置。
 function observeInstallation(onChange, onRemoved, onUpdate, client) {
-  const base = join(homedir(), 'Library/Application Support/ComposerGlowCSS');
   const marker = join(base, '.owner');
   const file = join(base, '外观.json');
   function readOwned(path) {
@@ -83,9 +83,11 @@ function observeInstallation(onChange, onRemoved, onUpdate, client) {
         if (stopped || event !== 'rename' || !/^\d+\.\d+\.\d+$/.test(version)) return;
         if (!fs.existsSync(join(cache, version))) return;
         clearTimeout(settle);
-        settle = setTimeout(() => {
+        const timer = setTimeout(async () => {
+          // 手动更新会主动同步。保留这次下载通知作为兜底，成功时下方的版本判断会跳过。
+          if (installing) await installing.task.catch(() => {});
           try {
-            if (stopped || !sameFile(base, directory) || !sameFile(marker, owner) || !installed()) return;
+            if (stopped || settle !== timer || !sameFile(base, directory) || !sameFile(marker, owner) || !installed()) return;
             const ready = committedVersion();
             if (!ready || ready === version || !fs.existsSync(join(cache, version, 'plugin.json'))) return;
             const script = join(base, 'startup.cjs');
@@ -97,7 +99,7 @@ function observeInstallation(onChange, onRemoved, onUpdate, client) {
             child.unref();
           } catch { /* 安装或卸载还未结束时保留当前会话。 */ }
         }, 1500);
-        settle.unref();
+        settle = timer.unref();
       });
       downloads.on('error', () => downloads.close());
     } catch { /* 沿用插件工具首次加载时的同步。 */ }
@@ -241,7 +243,11 @@ function runSession(name) {
     output.destroy();
     input.destroy();
   }
-  app.once('exit', close);
+  app.once('exit', () => {
+    // 手动下载可能还在收尾。应用确实退出后立即交还会话锁，下一次启动不用等下载超时。
+    fs.closeSync(4);
+    close();
+  });
   output.on('error', close);
   input.on('error', close);
   input.once('end', close);
@@ -300,21 +306,54 @@ function runSession(name) {
     try { return { palettes: controls.readPalettes() }; }
     catch (error) { return { paletteError: error.message }; }
   }
-  // 多个窗口共享正在进行的查询。立即归还消息通道，保存设置不用等 Git。
+  // 联网和安装都立即归还消息通道。只向原来发起操作的窗口回传结果。
+  async function versionResult(sid, state, objectId, token, info) {
+    if (removed || closed || sessions.get(sid) !== state || state.controller !== objectId) return;
+    await request('Runtime.callFunctionOn', {
+      objectId, functionDeclaration:'function (token, info, release) { this.versionResult(token, info, release); }',
+      arguments:[{ value:token }, { value:info }, { value:sessionRelease(state.ui.version) }], silent:true
+    }, sid);
+  }
   let checking;
   async function checkVersion(sid, state, objectId, token) {
+    state.offer = null;
     checking ??= latestStable().catch(() => null).finally(() => { checking = null; });
     const version = await checking;
     if (removed || closed || sessions.get(sid) !== state || state.controller !== objectId) return;
     const current = state.ui.version;
-    const info = version && {
-      version, message: version === current ? '已是最新版' :
-        newer(version, current) ? '发现新版 v' + version : '稳定版 v' + version
-    };
-    await request('Runtime.callFunctionOn', {
-      objectId, functionDeclaration:'function (token, info, release) { this.versionResult(token, info, release); }',
-      arguments:[{ value:token }, { value:info }, { value:sessionRelease(current) }], silent:true
-    }, sid);
+    const info = version && { version, message: version === current ? '已是最新版' : '稳定版 v' + version };
+    if (newer(version, current)) {
+      const blocker = updateBlocker();
+      const ready = !blocker && committedVersion();
+      if (blocker || !ready) info.message = 'v' + version + ' · ' + (blocker || '请稍后重新检查');
+      else if (newer(version, ready)) {
+        state.offer = { objectId, version };
+        info.canInstall = true;
+        info.message = '发现新版 v' + version;
+      }
+    }
+    await versionResult(sid, state, objectId, token, info);
+  }
+  async function installVersion(sid, state, objectId, token, version) {
+    // 一次检查只允许确认一次。不能由窗口指定下载地址或直接安装任意版本。
+    const offer = state.offer;
+    state.offer = null;
+    let info;
+    if (!offer || offer.objectId !== objectId || offer.version !== version ||
+        (installing && installing.version !== version)) {
+      info = { error:'请重新检查版本' };
+    } else {
+      installing ??= { version, task:installStable(name, version).finally(() => { installing = null; }) };
+      try {
+        await installing.task;
+        info = { version };
+      } catch (error) {
+        info = { error:error.message || '更新失败，请重试' };
+      }
+      // 不必等文件监听回调。兼容的窗口收起浮层后交接，其他窗口保留重启提示。
+      try { updateInterface(); } catch { /* 保留当前窗口和已安装的版本。 */ }
+    }
+    await versionResult(sid, state, objectId, token, info);
   }
   // 只接收本机浮层的固定操作，不把文件、命令或调试接口暴露给页面。
   async function toolbarAction(event, sid) {
@@ -326,10 +365,12 @@ function runSession(name) {
         return { settings: current, release: sessionRelease(version) };
       case 'read':
         return { settings: current, release: sessionRelease(version), ...paletteState() };
-      case 'checkVersion': {
+      case 'checkVersion':
+      case 'installVersion': {
         const state = sessions.get(sid);
         if (!Number.isSafeInteger(event.token)) throw new Error('版本检查请求无效。');
-        void checkVersion(sid, state, state.controller, event.token).catch(() => {});
+        const action = event.kind === 'installVersion' ? installVersion : checkVersion;
+        void action(sid, state, state.controller, event.token, event.version).catch(() => {});
         return {};
       }
       case 'palette':

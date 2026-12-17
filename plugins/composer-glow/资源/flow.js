@@ -32,13 +32,24 @@ function watchGlowFlow(appearance, onIdle) {
     return result;
   }
 
+  // 短气泡沿用原来的圆形拖尾。长消息沿长边拉伸，短边限制渐变，避免另一边提前亮起。
+  function messageTrail(w, h, half) {
+    const base = Math.min(38, w * .3, h * .8);
+    const reach = Math.min(112, base + Math.max(0, (half - 230) * .2, (h - 100) * .45));
+    const x = Math.min(reach, w * .3, h * 2);
+    const y = Math.min(reach, h * .8);
+    // 拖尾中心落在亮芯后方。即使气泡很窄，转弯时两层也保持相接。
+    const lag = Math.min(.48 * Math.sqrt(x * y), .8 * Math.min(x, y));
+    return { x, y, lag };
+  }
+
   // 两条路径都从底边中点向左。输入框两束光相隔半周，气泡两束光左右镜像。
   function path(w, h, r, loop = true) {
     // 气泡只保留最近一组尺寸的关键帧。颜色由样式继承，慢放倍速在播放时应用。
     if (!loop && lastPass?.w === w && lastPass.h === h && lastPass.r === r) return lastPass;
     const run = w / 2 - r, arc = Math.PI * r / 2, half = 2*run + 2*arc + h - 2*r;
-    const reach = Math.min(38, w * .3, h * .8);
-    const lag = loop ? Math.min(52, half / 4, h * .65) : reach * .48;
+    const trail = loop ? null : messageTrail(w, h, half);
+    const lag = loop ? Math.min(52, half / 4, h * .65) : trail.lag;
     const length = loop ? 2*half : half + lag;
     function lightsAt(distance) {
       const s = loop ? (distance + length) % length : Math.max(0, Math.min(half, distance));
@@ -54,7 +65,7 @@ function watchGlowFlow(appearance, onIdle) {
       }
       if (d > half / 2) y = h - y;
       // 气泡沿两边镜像分流。持续流光只移动小光点，第二组由 CSS 旋转半圈。
-      if (!loop) return (x - 38) + 'px ' + (y - 38) + 'px';
+      if (!loop) return (x - trail.x) + 'px ' + (y - trail.y) + 'px';
       if (s > half) { x = w - x; y = h - y; }
       return 'translate3d(' + x + 'px,' + y + 'px,0)';
     }
@@ -78,7 +89,7 @@ function watchGlowFlow(appearance, onIdle) {
     // 单侧路程很短时，给分流和汇合多留一点时间。长气泡保持原速。
     const compact = Math.max(0, Math.min(1, (230 - half) / 130));
     const travel = Math.max(440, 1000 * length / 840) / .65;
-    lastPass = { w, h, r, keys, reach, baseDuration:travel + 260 * compact };
+    lastPass = { w, h, r, keys, trail, baseDuration:travel + 260 * compact };
     return lastPass;
   }
 
@@ -221,9 +232,10 @@ function watchGlowFlow(appearance, onIdle) {
         lastTarget = target;
         const r = radiusFor(getComputedStyle(target).borderTopLeftRadius, w, h);
         Object.assign(style, { width:w+'px', height:h+'px', borderRadius:r+'px' });
-        const { keys, baseDuration, reach } = path(w, h, r, false);
+        const { keys, baseDuration, trail } = path(w, h, r, false);
         const duration = baseDuration * glowSendDurationFactor(factor);
-        style.setProperty('--cg-reach', reach + 'px');
+        style.setProperty('--cg-reach-x', trail.x + 'px');
+        style.setProperty('--cg-reach-y', trail.y + 'px');
         if (animation) {
           animation.effect.setKeyframes(keys);
           retime(animation, duration);

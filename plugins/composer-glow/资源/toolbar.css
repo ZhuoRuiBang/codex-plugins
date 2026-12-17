@@ -64,6 +64,8 @@ input[type=range]{width:100%;accent-color:var(--accent);height:22px}
   margin-right:-8px; white-space:nowrap;
 }
 .release .check:active:not(:disabled) { background:var(--track) }
+.release .check.install { background:color-mix(in srgb,var(--accent) 11%,transparent); font-weight:550 }
+.release .check.install:hover { background:color-mix(in srgb,var(--accent) 18%,transparent) }
 .release .check:disabled { color:var(--dim); opacity:1 }
 @media (max-width:300px) {
   .release { grid-template-columns:1fr auto; row-gap:3px }

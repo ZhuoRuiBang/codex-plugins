@@ -83,16 +83,27 @@ module.exports = function mountPanel(panel, appearance, { edit, flush, onRefresh
   status.setAttribute('role', 'status');
   const nextVersion = div(status, 'ready');
   const result = div(status, 'check-result');
+  let prepared, offered, notice = '';
   const check = button(footer, 'check', '检查版本', () => {
     if (check.disabled) return;
+    const version = offered;
     clearResult();
     check.disabled = true;
-    check.textContent = '检查中…';
-    onCheck();
+    check.textContent = version ? '更新中…' : '检查中…';
+    check.title = version ? '正在下载并安装 v' + version : '正在查询最新稳定版';
+    if (version) result.textContent = '正在安装 v' + version;
+    onCheck(version);
   });
-  check.title = '查询 GitHub 上的最新稳定版，不会自动安装';
-  let prepared, notice = '';
+  function setAction(version) {
+    offered = version;
+    check.textContent = version ? '立即更新' : '检查版本';
+    check.title = version ? '安装 v' + version + '，保留当前设置' : '查询 GitHub 上的最新稳定版';
+    check.classList.toggle('install', !!version);
+  }
+  setAction();
   function clearResult() {
+    if (check.disabled) return;
+    setAction();
     result.textContent = '';
     if (nextVersion.textContent !== notice) nextVersion.textContent = notice;
   }
@@ -108,10 +119,13 @@ module.exports = function mountPanel(panel, appearance, { edit, flush, onRefresh
   }
   function showVersion(info) {
     check.disabled = false;
-    check.textContent = '检查版本';
-    result.classList.toggle('failed', !info);
-    if (info && info.version === prepared) nextVersion.textContent = '最新版 ' + notice;
-    else result.textContent = info ? info.message : '检查失败，请重试';
+    clearResult();
+    result.classList.toggle('failed', !info || !!info.error);
+    if (!info || info.error) result.textContent = info?.error || '检查失败，请重试';
+    else if (info.version !== prepared) {
+      result.textContent = info.message || '已安装 v' + info.version;
+      if (info.canInstall) setAction(info.version);
+    }
   }
 
   function renderInputs(draft, busy) {

@@ -74,7 +74,7 @@ function createGlowFlight(source, count, palette, previewFactor=1, intake) {
   let x=source.left+source.width/2, cy=source.top+source.height/2;
   let buttonRadius=Math.min(source.width,source.height)/2;
   const radiusScale=1+.46*q, initialRadius=Math.min(15,buttonRadius)*radiusScale;
-  let radius=initialRadius, distance,flight,lead,fade;
+  let radius=initialRadius, flight,lead,fade;
   const widthScale=.4+.11*q;
   const tailScale=.71+.13*q;
   // 聚气后拉长为尾焰，命中时白芯先消散，外焰和电弧随后追上。
@@ -87,11 +87,6 @@ function createGlowFlight(source, count, palette, previewFactor=1, intake) {
   const pulses=new Float64Array(spikes.length);
   const knots=bends.map(()=>({}));
   const durationFor=d=>Math.max(228,112+10.8*Math.sqrt(d)/(1+.12*q),d/2);
-  function distanceAt(ms) {
-    if (ms>=flight) return distance;
-    const u=ms/flight;
-    return distance*u*(.78+.33*u-.11*u*u);
-  }
   Object.assign(canvas.style, {
     position:'fixed', left:'0', top:'0',
     pointerEvents:'none', zIndex:'2147483645', maxWidth:'none', maxHeight:'none', contain:'strict'
@@ -156,7 +151,7 @@ function createGlowFlight(source, count, palette, previewFactor=1, intake) {
     const settle=340;
     lead=flight*.62;
     const duration=lead+settle;
-    fade=flight+Math.max(settle,burstDuration);
+    fade=Math.max(settle,burstDuration);
     reveal=bubble.animate([
       {opacity:0,transform:'scale(.965)',easing:'ease-in-out'},
       {opacity:.86,transform:'scale(1)',offset:lead/duration,easing:'cubic-bezier(.24,.5,.32,1)'},
@@ -457,18 +452,17 @@ function createGlowFlight(source, count, palette, previewFactor=1, intake) {
     const length=Math.hypot(hx-x,hy-cy);
     const lift=smooth(length/(radius*2.9));
     const press=smooth(sinceImpact/65);
-    const progress=smooth(t/flight);
-    const r=radius*(.84+.38*progress);
-    // 在整段航程内逐渐给弹头让出一个半径，避免离开按钮时球心突然减速。
-    const center=Math.max(0,length-r*progress);
+    const r=radius*(.84+.38*smooth(travel));
+    // 球心匀速，膨胀只影响外观。到终点时恰好留出一个完整弹头的半径。
+    const center=Math.max(0,length-radius*1.22*travel);
     // 起飞时以弹体大小为主，飞远后按路程延长，避免短程长消息的尾焰拖回按钮。
     const reach=Math.min(tailLimit*r,Math.hypot(2.55*r,tailScale*center));
     // 起飞的放射光留在按钮上，随后只跟踪弹头至尾焰末端。命中时合并碎光范围。
     const back=t<62 || length<=reach ? 1 : reach/length;
     const tx=hx+(x-hx)*back, ty=hy+(cy-hy)*back;
     const extent=Math.max(t<62 ? 43 : 0,(lift<1 ? 4 : 3)*r+2);
-    const spread=delivered ? Math.max(extent,pad) : extent;
-    const below=delivered ? Math.max(extent,64) : extent;
+    const spread=sinceImpact>=0 ? Math.max(extent,pad) : extent;
+    const below=sinceImpact>=0 ? Math.max(extent,64) : extent;
     prepare(Math.min(hx-spread,tx-extent),Math.min(hy,ty)-extent,
       Math.max(hx+spread,tx+extent),Math.max(hy+below,ty+extent));
     ctx.save();
@@ -491,7 +485,7 @@ function createGlowFlight(source, count, palette, previewFactor=1, intake) {
     ctx.restore();
   }
 
-  let last, t=-gather, joined=0, waveX, waveY, delivered=false;
+  let last, t=-gather, joined=0, waveX, waveY, speed=0, travel=0, impactAt;
   const holdTime=-.28*gather;
   function moveOrigin(origin) {
     const nx=origin.left+origin.width/2, ny=origin.top+origin.height/2;
@@ -538,7 +532,7 @@ function createGlowFlight(source, count, palette, previewFactor=1, intake) {
       frame=requestAnimationFrame(time=>{ arrive(time); stop(); });
       return;
     }
-    distance=Math.hypot(endX-x,endY-cy);
+    const distance=Math.hypot(endX-x,endY-cy);
     flight=durationFor(distance);
     radius=Math.min(15,Math.max(5,(distance-origin.height/2)*.17))*radiusScale;
     span=Math.min(span,24+card.width*.4);
@@ -549,25 +543,24 @@ function createGlowFlight(source, count, palette, previewFactor=1, intake) {
     joined=1+t/gather;
     if (redraw) charge(joined,endX,endY);
     frame=requestAnimationFrame(paint);
-    timeout=setTimeout(stop,(-t+fade+1400)*factor);
+    timeout=setTimeout(stop,(-t+flight+fade+1400)*factor);
   }
-  function advance(dt,hitX,hitY) {
-    if (t<0) {
-      t+=dt;
-      if (t<0) return;
-      dt=t;
-      t=0;
-    }
-    // 只改变尚未走过的路程。卡片滚远时增加飞行时间，波头不会跟着整段跳走。
+  function advance(dt,hitX,hitY,halfWidth) {
+    // 起飞时按实际距离定速。目标滚远时逐渐提速，滚近时提前命中，不减速等原定时间。
+    const route=Math.hypot(hitX-x,hitY-cy);
+    const pace=route/durationFor(route);
+    speed=speed ? speed+Math.max(0,pace-speed)*Math.min(1,dt/72) : pace;
     const dx=hitX-waveX, dy=hitY-waveY;
-    const covered=distanceAt(t), remaining=Math.max(.001,distance-covered);
-    const route=Math.max(distance,Math.hypot(hitX-x,hitY-cy));
-    const rate=(route/durationFor(route))/(distance/flight);
-    const pace=Math.min(1,rate*remaining/Math.max(remaining,Math.hypot(dx,dy)));
-    t=Math.min(flight,t+dt*pace);
-    const step=t>=flight ? 1 : clamp((distanceAt(t)-covered)/remaining);
+    const remaining=Math.hypot(dx,dy), stride=speed*dt;
+    // 底边滚过弹头时仅在接近命中点时交接，避免宽气泡把弹头横向拉到中心。
+    if (remaining<=stride || (dy>=0 && remaining<=Math.min(radius,halfWidth))) {
+      travel=1;
+      return;
+    }
+    const step=stride/remaining;
     waveX+=dx*step;
     waveY+=dy*step;
+    travel+=(1-travel)*step;
   }
   function paint(now) {
     if (stopped || document.hidden) return stop();
@@ -578,18 +571,20 @@ function createGlowFlight(source, count, palette, previewFactor=1, intake) {
     if (reveal.effect.target!==sample.target) reveal.effect.target=sample.target;
     // 30 Hz 时每帧约 33 ms，按实际时间推进。只截断明显的卡顿，命中帧从零开始分流。
     const elapsed=Math.max(0,now-last);
+    const delivered=impactAt!=null;
     const dt=(delivered ? elapsed : Math.min(40,elapsed))/factor;
     last=now;
     const hitX=live.left+live.width/2, hitY=live.bottom;
-    if (delivered) t+=dt;
-    else advance(dt,hitX,hitY);
+    // 电弧和尾焰使用自己的时间，气泡移动只改变位置和入场进度。
+    t+=dt;
+    if (!delivered && t>0) advance(Math.min(t,dt),hitX,hitY,live.width/2);
     // 吸入层在聚气的 76% 已经完全透明，提前回收，避免与起飞首帧抢时间。
     if (intake && t>=-.22*gather) {
       intake.dispose();
       intake=null;
     }
-    if (t>=fade) return stop();
-    const sinceImpact=t-flight;
+    const sinceImpact=delivered ? t-impactAt : (travel-1)*flight;
+    if (sinceImpact>=fade) return stop();
     // 短消息的碎光会早于回弹结束。立即释放画布，剩余回弹由浏览器自行播完。
     if (sinceImpact>=burstDuration) {
       releaseCanvas();
@@ -597,16 +592,20 @@ function createGlowFlight(source, count, palette, previewFactor=1, intake) {
       reveal.onfinish=reveal.oncancel=stop;
       return;
     }
-    // 入场延迟期间气泡始终透明，无需逐帧改写它的动画时间。
+    // 让浏览器连续播放入场。只在开始、滚动造成明显偏移和命中时校准时间。
     if (!delivered && sinceImpact>=-lead) {
-      reveal.currentTime=t*factor;
-      if (sinceImpact>=0) { delivered=true; reveal.play(); arrive(now); }
+      const expected=travel*flight*factor;
+      const playing=reveal.playState==='running';
+      if (!playing || travel===1 || Math.abs(reveal.currentTime-expected)>32) reveal.currentTime=expected;
+      if (!playing) reveal.play();
+      if (travel===1) { impactAt=t; arrive(now); }
     }
     draw(sinceImpact,hitX,hitY);
     frame=requestAnimationFrame(paint);
   }
   function draw(sinceImpact,hitX,hitY) {
     if (t<=0) return charge(1+t/gather,hitX,hitY);
+    const delivered=sinceImpact>=0;
     if (sinceImpact<release) {
       wave(delivered ? hitX : waveX,delivered ? hitY : waveY,hitY,sinceImpact);
     } else {
