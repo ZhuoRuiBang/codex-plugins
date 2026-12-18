@@ -12,6 +12,8 @@ if (!uid || process.geteuid() !== uid) throw new Error('请使用当前 Mac 的�
 const base = join(homedir(), 'Library', 'Application Support', 'ComposerGlowCSS');
 const marker = join(base, '.owner');
 const prefs = join(base, '外观.json');
+// 外观.json 保留旧插件认识的字段，避免旧版读写时丢失外圈粗细。
+const frameFile = join(base, '外圈.json');
 const paletteFile = join(base, '自定义配色.json');
 const busyError = '流光管理操作尚未结束，请稍后再试。';
 
@@ -72,7 +74,10 @@ function readPalettes() {
 }
 
 function readAppearance() {
-  return readSettingsFile(prefs, '外观设置', 4096, defaults, readPreferences);
+  const settings = readSettingsFile(prefs, '外观设置', 4096, defaults, readPreferences);
+  const frameWidth = readSettingsFile(frameFile, '外圈粗细', 128, defaults.frameWidth,
+    value => validate({ ...settings, frameWidth:value }).frameWidth);
+  return { ...settings, frameWidth };
 }
 
 // 与 resident.zsh 使用一致的锁顺序。插件和辅助程序共用 .owner 锁。
@@ -97,28 +102,27 @@ function withLock(path, operation) {
   }
 }
 
-function updatePreferences(path, update) {
+function writeSettingsFile(path, previous, value) {
+  const temp = join(base, '.appearance-' + randomBytes(12).toString('hex'));
+  const fd = fs.openSync(temp, 'wx', 0o600);
+  try {
+    fs.writeFileSync(fd, JSON.stringify(value) + '\n');
+    const current = inspectInstallation(true, path);
+    if (previous?.ino !== current?.ino || previous?.dev !== current?.dev ||
+        previous?.mtimeMs !== current?.mtimeMs) {
+      throw new ControlError('流光设置已在其他位置更改，请刷新后重试。');
+    }
+    fs.renameSync(temp, path);
+  } finally {
+    fs.closeSync(fd);
+    fs.rmSync(temp, { force: true });
+  }
+}
+
+function withPreferencesLock(path, operation) {
   try {
     inspectInstallation(true, path);
-    return withLock(join(__dirname, 'resident.zsh'), () => withLock(marker, () => {
-      const previous = inspectInstallation(true, path);
-      const value = update();
-      const temp = join(base, '.appearance-' + randomBytes(12).toString('hex'));
-      const fd = fs.openSync(temp, 'wx', 0o600);
-      try {
-        fs.writeFileSync(fd, JSON.stringify(value) + '\n');
-        const current = inspectInstallation(true, path);
-        if (previous?.ino !== current?.ino || previous?.dev !== current?.dev ||
-            previous?.mtimeMs !== current?.mtimeMs) {
-          throw new ControlError('配色已在其他位置更改，请刷新后重试。');
-        }
-        fs.renameSync(temp, path);
-      } finally {
-        fs.closeSync(fd);
-        fs.rmSync(temp, { force: true });
-      }
-      return value;
-    }));
+    return withLock(join(__dirname, 'resident.zsh'), () => withLock(marker, operation));
   } catch (error) {
     if (error instanceof ControlError) throw error;
     throw new ControlError('无法保存，请检查流光安装目录和文件权限。');
@@ -133,7 +137,9 @@ function saveAppearance(raw, fields = Object.keys(defaults)) {
       fields.some(key => typeof key !== 'string' || !Object.hasOwn(value, key))) {
     throw new ControlError('流光设置项无效。', 400);
   }
-  return updatePreferences(prefs, () => {
+  return withPreferencesLock(prefs, () => {
+    const previous = inspectInstallation(true, prefs);
+    const previousFrame = inspectInstallation(true, frameFile);
     // 即使是全量提交，也要先在锁内确认磁盘格式，避免旧窗口覆盖新版偏好。
     let latest;
     try {
@@ -146,7 +152,11 @@ function saveAppearance(raw, fields = Object.keys(defaults)) {
     }
     // 浮层打开期间，其他窗口或对话可能改过配色。只合并用户动过的项。
     for (const key of fields) latest[key] = value[key];
-    return validate(latest);
+    const result = validate(latest);
+    const { frameWidth, ...original } = result;
+    if (fields.some(key => key !== 'frameWidth')) writeSettingsFile(prefs, previous, original);
+    if (fields.includes('frameWidth')) writeSettingsFile(frameFile, previousFrame, frameWidth);
+    return result;
   });
 }
 
@@ -156,21 +166,26 @@ function changePalette(action) {
       !Object.hasOwn(action, 'palette') || !['add', 'remove'].includes(action.type)) {
     throw new ControlError('自定义配色操作无效。', 400);
   }
-  return updatePreferences(paletteFile, () => {
+  return withPreferencesLock(paletteFile, () => {
+    const previous = inspectInstallation(true, paletteFile);
     const latest = readPalettes();
-    let target;
+    let target, next;
     try {
-      if (action.type === 'add') return validatePalettes([...latest, action.palette]);
-      [target] = validatePalettes([action.palette]);
+      if (action.type === 'add') next = validatePalettes([...latest, action.palette]);
+      else [target] = validatePalettes([action.palette]);
     } catch (error) {
       throw new ControlError(error.message, 400);
     }
-    // 不能按旧窗口里的序号或名称删除，其他窗口可能已用同名保存了不同的颜色。
-    const index = latest.findIndex(({ name, first, second }) =>
-      name === target.name && first === target.first && second === target.second);
-    if (index < 0) throw new ControlError('该配色已更改或删除，请刷新后重试。');
-    latest.splice(index, 1);
-    return latest;
+    if (action.type === 'remove') {
+      // 不能按旧窗口里的序号或名称删除，其他窗口可能已用同名保存了不同的颜色。
+      const index = latest.findIndex(({ name, first, second }) =>
+        name === target.name && first === target.first && second === target.second);
+      if (index < 0) throw new ControlError('该配色已更改或删除，请刷新后重试。');
+      latest.splice(index, 1);
+      next = latest;
+    }
+    writeSettingsFile(paletteFile, previous, next);
+    return next;
   });
 }
 

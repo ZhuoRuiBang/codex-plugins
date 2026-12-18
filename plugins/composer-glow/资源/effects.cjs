@@ -1,6 +1,6 @@
 'use strict';
 
-// 会话和备用预览共享同一个效果入口。仅从随插件发布的样式文件读取。
+// 桌面会话的效果入口。仅从随插件发布的资源文件读取。
 const fs = require('node:fs');
 const { createHash } = require('node:crypto');
 const { join } = require('node:path');
@@ -8,7 +8,6 @@ const { join } = require('node:path');
 const layers = Object.freeze(['composer-glow.css', 'flow.css', 'charge.css']);
 const core = ['appearance.js', 'flow.js', 'charge.js', 'flight.js', 'send.js'];
 const controls = ['palettes.js', 'curve.js'];
-const scripts = Object.freeze([...core, ...controls]);
 
 function readAsset(name) {
   const path = join(__dirname, name);
@@ -34,16 +33,18 @@ function loadInterface(version) {
   const panelCss = ['palettes.css', 'curve.css'].map(readAsset).join('\n');
   const component = name => '((module) => {\n' + readAsset(name) + '\nreturn module.exports;\n})({})';
   const factory = [
-    '(previous => {', ...core.map(readAsset),
-    'return ' + component('toolbar.js') + '(GlowAppearance, ' + JSON.stringify(readAsset('toolbar.css')) + ', previous);',
+    '((previous, startIntro) => {', ...core.map(readAsset),
+    'return ' + component('toolbar.js') + '(GlowAppearance, ' + JSON.stringify(readAsset('toolbar.css')) + ', previous, startIntro);',
     '})'
   ].join('\n');
+  // 只有首次挂载传入启动动画。热更新和后续窗口无需重复解析粒子绘制代码。
+  const intro = '((defaults) => {\n' + readAsset('intro.js') + '\nreturn watchGlowIntro(defaults);\n})';
   const openPanel = [
     'function (reply) {', ...controls.map(readAsset),
     'return this.next(reply, ' + component('panel.js') + ', ' + JSON.stringify(panelCss) + ');',
     '}'
   ].join('\n');
-  return { version, css, factory, openPanel };
+  return { version, css, factory, intro, openPanel };
 }
 
-module.exports = { layers, scripts, runtimeSignature, loadInterface };
+module.exports = { runtimeSignature, loadInterface };

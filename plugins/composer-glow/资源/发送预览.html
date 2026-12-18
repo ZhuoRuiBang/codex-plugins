@@ -96,6 +96,7 @@
   const mint = { ...GlowAppearance.defaults, first:'#76de58', second:'#1ed4bb', speed:450, width:2 };
   for (const [key,value] of Object.entries(GlowAppearance.variables(mint))) style.setProperty(key,value);
   const flow = watchGlowFlow(GlowAppearance, end);
+  root.append(flow.frame);
   flow.setSpeed(mint.speed);
   let playing = false, turn = 0;
   const sending = watchGlowSend(GlowAppearance, flow, root, {

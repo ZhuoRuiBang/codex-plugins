@@ -14,20 +14,21 @@ const colors = new Map(palettes.map(([title, first, second]) =>
 const hex = { type:'string', pattern:'^#[0-9a-fA-F]{6}$' };
 const options = {
   preset: { type:'string', minLength:1, maxLength:24,
-    description:'只替换输入框彩边和输入、发送动效共用的两种颜色。可选' + [...colors.keys()].join('、') + '，或 glow_status 返回的自定义配色名称。' },
+    description:'只替换启动动画、窗口外圈、输入框彩边和输入、发送动效共用的两种颜色。可选' + [...colors.keys()].join('、') + '，或 glow_status 返回的自定义配色名称。' },
   first: { ...hex, description:'第一束光的颜色。' },
   second: { ...hex, description:'第二束光的颜色。' },
   speed: {
-    description:'匀速用 140 至 840 的整数，单位 px/s，默认 300。4 秒循环曲线用 4 个 [秒, 速度] 点，从 0 秒开始，时间步长 0.1 秒，相邻间隔至少 0.4 秒，第 4 秒自动接回起点。',
+    description:'输入框流光速度，不影响窗口外圈呼吸。匀速用 140 至 840 的整数，单位 px/s，默认 300。4 秒循环曲线用 4 个 [秒, 速度] 点，从 0 秒开始，时间步长 0.1 秒，相邻间隔至少 0.4 秒，第 4 秒自动接回起点。',
     anyOf:[
       rangeSchema(ranges.speed, '匀速'),
       { type:'array', minItems:4, maxItems:4,
         items:{ type:'array', minItems:2, maxItems:2, items:{ type:'number' } } }
     ]
   },
-  width: rangeSchema(ranges.width, '边框粗细，单位 px。'),
-  reverse: { type:'boolean', description:'逆时针为 true，顺时针为 false。' },
-  mode: { type:'string', enum:modes.map(([, value]) => value), description:'animated 启用输入、删除和发送动效，输入框彩边仅在任务运行时流动，空闲时静止。static 始终显示静态彩边，off 隐藏插件边框。这两种模式和系统「减少动态效果」都会停用流光动效。' },
+  width: rangeSchema(ranges.width, '输入框描边粗细，单位 px。'),
+  frameWidth: rangeSchema(ranges.width, '窗口外圈粗细，单位 px。控制启动和任务运行时的呼吸光，以及静态描边。'),
+  reverse: { type:'boolean', description:'输入框流光方向，逆时针为 true，顺时针为 false。' },
+  mode: { type:'string', enum:modes.map(([, value]) => value), description:'animated 启用输入、删除和发送动效。首批启动粒子触边后，空闲窗口的外圈呼吸一次，整圈亮起再淡出，共 1.8 秒。任务中外圈持续呼吸、输入框流光，所有任务完成或停止后外圈直接淡出。static 保留静态彩边。两种模式在任务中都给输入框加淡底色。off 隐藏彩边和底色。静态、隐藏和系统「减少动态效果」都会停用流光动效。' },
   reset: { type:'boolean', enum:[true], description:'单独使用，恢复全部默认外观。' }
 };
 const schema = properties => ({ type:'object', properties, additionalProperties:false });
@@ -35,18 +36,28 @@ const changes = { readOnlyHint:false, destructiveHint:false, idempotentHint:true
 const tools = [
   {
     name:'glow_status', title:'查看流光状态',
-    description:'读取这台 Mac 上 Codex 输入框流光的设置、自动加载状态和可选配色。',
+    description:'查看输入框流光是否已加载、当前配色和自动加载设置。',
     inputSchema:schema({}), annotations:{ readOnlyHint:true, openWorldHint:false }
   },
   {
     name:'set_glow', title:'调整输入框流光',
-    description:'保存用户指定的流光外观，保留未指定的选项。仅用于本机 Codex 输入框。预设和自选颜色互斥。',
+    description:'保存本机 Codex 窗口外圈和输入框的流光外观，保留未指定的选项。预设和自选颜色互斥。',
     inputSchema:{ ...schema(options), minProperties:1 }, annotations:changes
   },
   {
-    name:'enable_glow', title:'恢复本机流光',
-    description:'用于修复或更新已安装的辅助程序和登录项。从官方图标启动时可能自动重开一次。保留已有配色，不关闭当前窗口。',
-    inputSchema:schema({ update:{ type:'boolean', description:'仅在要求同步已安装的辅助程序时传 true，保留暂停状态。' } }),
+    name:'reload_glow', title:'重新加载流光',
+    description:'用户要求重新加载插件或重试时使用。在当前窗口重新加载流光，保留草稿。无法加载时提示下一步，不会自动退出 Codex。',
+    inputSchema:schema({}), annotations:{ ...changes, idempotentHint:false }
+  },
+  {
+    name:'pause_glow', title:'暂停流光自动加载',
+    description:'仅在用户明确要求暂停自动加载时使用。从下次启动起暂停，保留当前窗口和配色。',
+    inputSchema:schema({}), annotations:changes
+  },
+  {
+    name:'enable_glow', title:'恢复自动加载',
+    description:'恢复流光自动加载或同步已安装的插件。从官方图标启动时可能自动重开一次。保留已有配色，不关闭当前窗口。',
+    inputSchema:schema({ update:{ type:'boolean', description:'仅在要求同步已安装的插件时传 true，保留暂停状态。' } }),
     annotations:{ ...changes, destructiveHint:true }
   }
 ];
@@ -98,12 +109,16 @@ async function callTool(tool, args, installedCopy) {
     const saved = controls.saveAppearance(next, fields);
     return { saved:true, appearance:describe(saved, custom) };
   }
-  const state = await controls.manage(null);
+  if (tool.name === 'reload_glow') return controls.reloadGlow();
+  if (tool.name === 'pause_glow') return controls.pauseForPlugin();
+  const state = await controls.status();
   if (tool.name === 'glow_status') {
     const custom = state.installed ? readCustom() : [];
     return {
       pluginVersion:version, helperVersion:state.managed ? helperVersion() : null,
       installed:state.installed, autoLoad:state.enabled, running:state.running,
+      windowStatus:state.windowStatus, canReload:state.canReload,
+      recovery:controls.recoveryFor(state),
       appearance:state.installed ? describe(controls.readAppearance(), custom) : null,
       presets:[...colors.keys()], customPresets:custom?.map(item => item.name) ?? [],
       ...(!custom && { warning:'无法读取自定义配色，请在浮层中检查。' })
@@ -112,14 +127,20 @@ async function callTool(tool, args, installedCopy) {
   if (tool.name !== 'enable_glow' || ('update' in args && typeof args.update !== 'boolean'))
     throw new Error('不支持的流光操作。');
   if (state.managed && state.running && helperVersion() === version && !args.update)
-    return { running:true, message:'已启用，无需重复安装。' };
+    return enabledResult(state);
   if (args.update) await controls.syncForPlugin();
   else await controls.enableForPlugin();
-  const after = await controls.manage(null);
+  const after = await controls.status();
   if (args.update && after.managed && !after.enabled)
-    return { running:false, message:'辅助程序已同步，仍保留暂停状态。' };
-  if (!after.running) throw new Error('暂未确认启用成功，请刷新状态。');
-  return { running:true, message:'已启用。保存工作后按 ⌘Q 完全退出，再点一次官方图标打开。' };
+    return { running:false, message:'插件已同步，自动加载仍处于暂停状态。' };
+  if (!after.running) throw new Error('暂时无法确认自动加载是否已开启，请稍后查看流光状态。');
+  return enabledResult(after);
+}
+
+function enabledResult(state) {
+  const message = state.windowStatus === '已加载' ? '流光已加载，自动加载已开启。'
+    : '自动加载已开启。' + (state.windowStatus === '未加载' ? '流光尚未加载。' : '') + controls.recoveryFor(state);
+  return { running:true, windowStatus:state.windowStatus, message };
 }
 
 module.exports = { tools, callTool };

@@ -25,7 +25,7 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
   let editor, surface, button, charge, composition, edit, count = 0, countDirty = false, frame = 0;
   let armed, pending, deferred = 0, pasteUntil = 0, factor = 1, cleanup = 0;
   const flights = new Set();
-  // 独立管理面板禁止 Worker。聊天窗口和发送预览共享独立绘制路径。
+  // 聊天窗口和发送预览共享独立绘制路径。
   const painters = createGlowFlightPool(root === document || feedback.worker === true, feedback.renderer);
 
   function size(text) {
@@ -40,7 +40,8 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
   const measure = field => size(contents(field));
   const canAnimate = () => motion.matches && !document.hidden && document.documentElement.dataset.reducedMotion !== 'true';
   const moving = el => getComputedStyle(el).getPropertyValue('--cg-still').trim() !== 'none';
-  const enabled = el => canAnimate() && moving(el);
+  // listen 在模式切换时检查 --cg-still。输入同步时复用监听状态，避免强制刷新页面样式。
+  const enabled = () => !!inputEvents && canAnimate();
   function sendButton(el, task = flow.taskButton(el)) {
     if (task) return flow.isFollowUp(task) ? task : null;
     for (const candidate of el.querySelectorAll(sendSelector)) {
@@ -90,7 +91,7 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
     if (field === editor) return true;
     if (!field.matches?.(editorSelector) || !field.closest('[data-composer-input]') || !root.contains(field)) return false;
     const box = field.closest(surfaceSelector);
-    if (!box || field.closest(inactive) || !enabled(box)) return false;
+    if (!box || field.closest(inactive) || !enabled()) return false;
     detach();
     editor = field;
     surface = box;
@@ -133,7 +134,7 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
   function sync() {
     frame = 0;
     if (!surface.isConnected || !surface.contains(editor)) return detach();
-    if (!enabled(surface)) return suspend();
+    if (!enabled()) return suspend();
     // Codex 提交追问时会短暂禁用输入框，再清稿并恢复。保留提交前的按钮和气泡快照。
     if (surface.inert && (pending || armed?.queue)) {
       if (!pending && count && !composition && edit !== 'delete') waitForBubble(button, count, armed);
@@ -198,7 +199,7 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
     deferred = 0;
   }
 
-  // 读取输入框实际生效的颜色，包括浮层未保存的试色和备用面板里的局部变量。
+  // 读取输入框实际生效的颜色，包括浮层未保存的试色。
   function palette(box) {
     const style = getComputedStyle(box);
     const variable = name => style.getPropertyValue('--cg-' + name).trim();
@@ -208,15 +209,25 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
     const width = parseFloat(variable('width')) || appearance.defaults.width;
     return { first, second, width, beam:color('beam', first), center:color('center', '#ffffff') };
   }
-  function launch(box, source, getBubble, colors, flight) {
-    const release = () => box.removeAttribute('data-cg-launch');
+  function launch(box, source, getBubble, colors, flight, home, probe) {
+    let held = box.hasAttribute('data-cg-launch'), border;
+    function release() {
+      if (!held) return;
+      held = false;
+      box.removeAttribute('data-cg-launch');
+    }
     const { stop } = flight;
     flights.add(stop);
-    flight.fire(source, getBubble, (now, elapsed) => {
+    flight.fire(source, getBubble, hit => {
+      if (home && held && hit > performance.now()) border = flow.prepareBorder(box, hit, probe);
+      const pass = flow.pass(getBubble, colors, hit, border);
+      if (border) release();
+      return pass;
+    }, () => {
       release();
-      flow.pass(getBubble, colors, now, elapsed);
       feedback.impact?.();
-    }, () => { release(); flights.delete(stop); feedback.idle?.(); });
+    }, () => { border?.stop(); release(); flights.delete(stop); feedback.idle?.(); });
+    border?.prime();
   }
   const turn = bubble => bubble.closest('[data-turn-key]')?.dataset.turnKey || bubble;
   const activePage = el => el.closest('[data-app-shell-active-page]') || root;
@@ -272,12 +283,15 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
   }
   function submit(sender) {
     if (!sender || sender.disabled || sender.ariaDisabled === 'true' || sender.ariaBusy === 'true' ||
-        sender.closest(inactive) || composition || !enabled(surface)) return;
+        sender.closest(inactive) || composition || !enabled()) return;
     const power = measure(editor);
     if (power) waitForBubble(sender, power, snapshot(sender));
   }
   function waitForBubble(sender, power, { existing, home, queue, page, source }) {
     if (!source.width || !source.height) return;
+    // 回车和由它触发的按钮点击共用一个起点，确认清稿后才占用一次采样。
+    const submitted = home && feedback.beginProbe ? pending?.submitted ?? performance.now() : undefined;
+    let probe;
     painters.warm();
     const field = editor, colors = palette(surface);
     // 回车和点击可能对应同一次提交。替换未确认的等待，已发射的能量弹继续飞向各自的气泡。
@@ -305,6 +319,8 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
       if (!draftCleared && (!field.isConnected || !/[^\s\u200b\ufeff]/.test(contents(field)) ||
           (home && (navigated || field.closest(inactive) || !field.getClientRects().length)))) {
         draftCleared = true;
+        if (!queue) flow.beginTask();
+        if (home) probe = feedback.beginProbe?.(submitted);
         // 这次发送接管旧光点，下一条草稿独立蓄力。未清稿的回车不影响当前输入。
         if (editor === field) {
           intake = charge;
@@ -429,9 +445,11 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
         prime(now);
         return schedule();
       }
-      sample = { time:now, target, rect };
+      // 新聊天切到对话页时直接显示首条消息，命中后仍正常回弹。
+      sample = { time:now, target, rect, animateEntry:!home };
       finish(true);
-      launch(box, origin, getBubble, colors, preparing || createGlowFlight(origin, power, colors, factor, intake, painters));
+      const flight = preparing || createGlowFlight(origin, power, colors, factor, intake, painters, probe);
+      launch(box, origin, getBubble, colors, flight, home, probe);
       preparing = intake = null;
     }
     // 布局过渡未必会产生滚动或节点变化，只在气泡刚插入时逐帧等待。
@@ -449,6 +467,7 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
       if (!launching) {
         dropIntake();
         releaseBorder();
+        if (probe) probe.report({ reason:'noBubble', wait:performance.now() - probe.start });
       }
       watcher.disconnect();
       document.removeEventListener('scroll', schedule, true);
@@ -478,7 +497,7 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
     document.addEventListener('scroll', schedule, options);
     window.addEventListener('resize', schedule, options);
     const timer = setTimeout(finish, home ? 6000 : 2600);
-    pending = { finish, cleared, dropIntake };
+    pending = { finish, cleared, dropIntake, submitted };
     schedule();
   }
 
@@ -552,6 +571,7 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
     refresh();
   }
   function suspend() {
+    flow.stopIntroBreath();
     if (!inputEvents) return;
     inputEvents.abort();
     inputEvents = null;
@@ -565,6 +585,8 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
   function listen() {
     if (events.signal.aborted) return;
     if (!canAnimate() || !(feedback.previewMotion?.() ?? moving(modeRoot))) return suspend();
+    // 在输入前预热。切换对话只替换编辑器，暂停动效或离开页面才释放线程。
+    painters.warm();
     if (!inputEvents) {
       inputEvents = new AbortController();
       const capture = root === document ? window : root;

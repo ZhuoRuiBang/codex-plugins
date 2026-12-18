@@ -1,5 +1,8 @@
 'use strict';
 
+const fs = require('node:fs');
+const { randomUUID } = require('node:crypto');
+const { setTimeout: delay } = require('node:timers/promises');
 const { join } = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
@@ -9,6 +12,7 @@ const {
 } = require('./preferences.cjs');
 
 const execute = promisify(execFile);
+const toolbarTimeoutMs = 30_000;
 let managing = false;
 
 function saveAppearance(raw, fields) {
@@ -23,22 +27,68 @@ function changePalette(action) {
 
 // 请求只能选定已知动作，不能向脚本提供文件名、额外参数或标准输入。
 const statusCommand = ['resident.zsh', 'panel-status'];
-const actions = new Map([
-  ['enable', ['resident.zsh', 'plugin-enable']],
-  ['disable', ['resident.zsh', 'disable']],
-  ['start', ['launch.zsh', '--once']]
-]);
+// 最后一行是 watch.js 当次查询结果。只用匹配当前 PID 的回执判断样式加载。
+function windowStatus(details) {
+  const current = details.split('\n').at(-1);
+  if (current.includes('Codex 已退出')) return '未打开';
+  if (current.includes('正在启动')) return '启动中';
+  if (!current.startsWith('当前 Codex PID ')) return '无法确认';
+  if (current.includes('本次未加载流光管道') || current.includes('其他启动方式')) return '未加载';
+  return '待确认';
+}
 
-function selectedCommand(body) {
-  if (body === null) return statusCommand;
-  if (!body || typeof body !== 'object' || Array.isArray(body) || !Object.hasOwn(body, 'action')) {
-    throw new ControlError('不支持的流光操作。', 400);
+function recoveryFor(state) {
+  if (state.windowStatus === '已加载') return;
+  if (state.windowStatus === '启动中') return '请等 Codex 启动完成后再查看。';
+  if (state.canReload) return '请向 @输入框流光 发送「重新加载」。';
+  if (!state.installed || !state.enabled || !state.running)
+    return '请向 @输入框流光 发送「恢复自动加载」。';
+  if (state.windowStatus === '未打开') return '请从官方图标打开 Codex。';
+  if (state.windowStatus === '未加载')
+    return '请先保存工作，按 ⌘Q 完全退出 Codex，再从官方图标打开。';
+  return '请稍后向 @输入框流光 发送「查看流光状态」。';
+}
+
+// 固定文件仅传递当前客户端 PID、一次性请求编号和结果。没有连接时不启动或退出客户端。
+const reloadPath = join(base, '.glow-reload');
+function readReload() {
+  const stat = inspectInstallation(true, reloadPath);
+  if (!stat || stat.size > 128) return;
+  const raw = fs.readFileSync(reloadPath, { encoding:'utf8', flag:fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW });
+  const parts = /^(\d+) ([0-9a-f-]{36}) (request|mounted|connected|closed)$/.exec(raw);
+  if (parts) return { pid:Number(parts[1]), ticket:parts[2], status:parts[3], time:stat.mtimeMs };
+}
+
+function writeReload(pid, ticket, status) {
+  inspectInstallation(true, reloadPath);
+  const temp = join(base, '.reload-' + randomUUID());
+  fs.writeFileSync(temp, pid + ' ' + ticket + ' ' + status, { flag:'wx', mode:0o600 });
+  try { fs.renameSync(temp, reloadPath); }
+  finally { fs.rmSync(temp, { force:true }); }
+}
+
+async function reloadGlow() {
+  const state = await runCommand(statusCommand);
+  if (!state.canReload) {
+    const message = state.windowStatus === '未加载' ? '流光未加载。' : '暂时无法重新加载流光。';
+    throw new ControlError(message + recoveryFor(state));
   }
-  const action = body.action;
-  if (!actions.has(action) || Object.keys(body).length !== 1) {
-    throw new ControlError('流光操作参数无效。', 400);
+  const previous = readReload();
+  if (!previous || previous.pid !== state.clientPID || previous.status === 'closed')
+    throw new ControlError('未能重新加载流光，请重试。');
+  if (previous.status === 'request' && Date.now() - previous.time < toolbarTimeoutMs)
+    throw new ControlError('正在重新加载流光，请稍后查看。');
+  const ticket = randomUUID();
+  writeReload(state.clientPID, ticket, 'request');
+  const deadline = Date.now() + toolbarTimeoutMs;
+  while (Date.now() < deadline) {
+    await delay(Math.min(200, deadline - Date.now()));
+    const reply = readReload();
+    if (!reply || reply.ticket !== ticket || reply.pid !== state.clientPID || reply.status === 'closed')
+      throw new ControlError('流光重新加载中断，请向 @输入框流光 发送「查看流光状态」。');
+    if (reply.status === 'mounted') return { message:'流光已重新加载。' };
   }
-  return actions.get(action);
+  throw new ControlError('重新加载超时，尚未确认右上角圆环可见。请切到新对话页，再向 @输入框流光 发送「查看流光状态」。');
 }
 
 function readStatus(output) {
@@ -46,7 +96,18 @@ function readStatus(output) {
   try {
     const { installed, enabled, running, managed } = JSON.parse(header);
     if ([installed, enabled, running].every(value => typeof value === 'boolean')) {
-      return { installed, enabled, running, managed:managed === true, details: lines.join('\n').trim() };
+      const details = lines.join('\n').trim();
+      const clientPID = Number(details.split('\n').at(-1).match(/^当前 Codex PID (\d+)，.*已使用匿名管道。$/)?.[1]) || 0;
+      let session;
+      if (installed && clientPID) {
+        try {
+          const reply = readReload();
+          if (reply?.pid === clientPID) session = reply.status;
+        } catch { /* 无法读取回执时仍报告后台状态。 */ }
+      }
+      return { installed, enabled, running, managed:managed === true, details, clientPID,
+        canReload:!!session && session !== 'closed',
+        windowStatus: session === 'closed' ? '未加载' : session === 'mounted' ? '已加载' : installed ? windowStatus(details) : '未安装' };
     }
   } catch { /* 状态格式错误时不推测常驻状态。 */ }
   throw new ControlError('无法识别流光状态，请检查插件文件是否完整。', 500);
@@ -80,7 +141,8 @@ async function runCommand(command) {
   }
 }
 
-const manage = body => runCommand(selectedCommand(body));
-const enableForPlugin = () => manage({ action: 'enable' });
+const status = () => runCommand(statusCommand);
+const enableForPlugin = () => runCommand(['resident.zsh', 'plugin-enable']);
+const pauseForPlugin = () => runCommand(['resident.zsh', 'plugin-pause']);
 const syncForPlugin = () => runCommand(['resident.zsh', 'plugin-sync']);
-module.exports = { readAppearance, saveAppearance, readPalettes, changePalette, manage, enableForPlugin, syncForPlugin };
+module.exports = { toolbarTimeoutMs, readReload, writeReload, readAppearance, saveAppearance, readPalettes, changePalette, status, recoveryFor, reloadGlow, enableForPlugin, pauseForPlugin, syncForPlugin };

@@ -1,6 +1,6 @@
 'use strict';
 
-// 窗口浮层与备用面板共用。新增时只预览两束光，保存成功后才应用到当前外观。
+// 新增时只预览两束光，保存成功后才应用到当前外观。
 function mountPalettes(root, appearance, { edit, flush, preview, change }) {
   function make(parent, tag, cls, text) {
     const el = document.createElement(tag);

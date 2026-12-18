@@ -64,7 +64,8 @@ function inspect(app, uid) {
   return {
     pid, name,
     age: fields[3],
-    recent: /^(?:0+-)?(?:0+:)?0+:0[0-5]$/.test(fields[3]),
+    // etime 的秒数为两位，只允许启动后的前 30 秒。
+    recent: /^(?:0+-)?(?:0+:)?0+:(?:[0-2]\d|30)$/.test(fields[3]),
     pipe: /(?:^|\s)--remote-debugging-pipe(?:\s|$)/.test(args),
     plain: fields[2] === '1' && /^(?:(?:-psn_[0-9_]+|-ApplePersistenceIgnoreState (?:YES|NO))\s*)*$/.test(args)
   };
@@ -163,19 +164,16 @@ function clientWaiter() {
     }
     try {
       // 保留短于接管时限的兜底，避免无通知的启动、快速重开或休眠恢复时漏检。
-      if (settling) {
-        pause(0.4);
-        return 'settling';
-      }
-      const until = $.NSDate.dateWithTimeIntervalSinceNow(seen ? 2 : 1);
+      const until = $.NSDate.dateWithTimeIntervalSinceNow(settling ? .4 : seen ? 2 : 1);
       // JXA 可能把 NSUInteger 桥接为对象，显式比较数值，避免把空队列当成通知。
-      while (Number(changes.count) === 0 && until.timeIntervalSinceNow > 0) {
+      while ((settling || Number(changes.count) === 0) && until.timeIntervalSinceNow > 0) {
         if (!loop.runModeBeforeDate($.NSDefaultRunLoopMode, until)) {
           // 没有可处理的事件源时也不能空转。
           $.NSThread.sleepForTimeInterval(Math.max(0, until.timeIntervalSinceNow));
           break;
         }
       }
+      if (settling) return 'settling';
       if (Number(changes.count) > 0) {
         // 一次启动可能带来多条通知，合并后只核对一次，并给系统留出更新进程表的时间。
         pause(0.08);
@@ -232,6 +230,52 @@ function preflight(info) {
   if (!result.ok) throw new Error('启动条件未通过。' + (result.text || '已有启动器正在运行。'));
 }
 
+// 窗口未加载时没有工具栏入口。另起系统对话框，避免等待用户时阻塞监听和卸载。
+let promptTask = null, userID;
+const ask = `on run argv
+  try
+    display dialog (item 1 of argv) with title "输入框流光" buttons {"知道了"} default button 1 cancel button 1 with icon caution giving up after 180
+  on error number -128
+    return ""
+  end try
+end run`;
+
+function loadFailure(message) {
+  report(message);
+  if (leaving() || paused() || !manifest || !files.fileExistsAtPath(manifest) || promptTask) return;
+  const list = clients();
+  const pid = list.length === 1 ? list[0].processIdentifier : 0;
+  const info = pid && inspect(list[0], userID);
+  const help = info && info.pipe
+    ? '请向 @输入框流光 发送「重新加载」。'
+    : info && info.plain
+      ? '请先保存工作，按 ⌘Q 完全退出 Codex，再从官方图标打开。'
+      : '请向 @输入框流光 发送「查看流光状态」。';
+  const task = $.NSTask.alloc.init;
+  task.launchPath = '/usr/bin/osascript';
+  task.arguments = ['-e', ask, message + '\n\n' + help];
+  task.standardInput = $.NSFileHandle.fileHandleWithNullDevice;
+  task.standardOutput = $.NSFileHandle.fileHandleWithNullDevice;
+  task.standardError = $.NSFileHandle.fileHandleWithNullDevice;
+  task.launch;
+  promptTask = { task, pid, manifest };
+}
+
+function handlePrompt(list) {
+  if (!promptTask) return;
+  const pending = promptTask;
+  const { task, pid } = pending;
+  const stale = leaving() || paused() || manifest !== pending.manifest || !files.fileExistsAtPath(manifest) ||
+    (pid && (list.length !== 1 || list[0].processIdentifier !== pid));
+  if (!stale && task.isRunning) return;
+  promptTask = null;
+  if (stale) {
+    if (task.isRunning) task.terminate;
+    return;
+  }
+  if (task.terminationStatus !== 0) report('无法显示提示，请向 @输入框流光 发送「查看流光状态」。');
+}
+
 function opened(app, uid) {
   const pid = app.processIdentifier;
   const prefix = 'Codex PID ' + pid + ' · ';
@@ -240,28 +284,35 @@ function opened(app, uid) {
     pause(0.15);
     info = inspect(app, uid);
   }
-  if (!info) return report(prefix + '无法确认进程归属，保留当前窗口。');
+  if (!info) return loadFailure('未能确认 Codex 已启动，流光未加载。');
   if (info.pipe) {
     if (pid !== styledPID) report(prefix + '检测到已有匿名管道，保留当前会话。');
     return;
   }
   if (!info.plain) return report(prefix + '非普通启动，保留当前窗口。');
-  if (!info.recent) return report(prefix + '已运行 ' + info.age + '，不打断已有会话。');
+  if (!info.recent) return loadFailure('流光未能在 Codex 启动时加载。');
   // 带管道的进程本就不会命中。异常反复启动时额外限制正常退出请求。
   retries = retries.filter(t => Date.now() - t < 15000);
-  if (retries.length >= 3) return report('短时间内多次启动，保留这次会话。');
+  if (retries.length >= 3) return loadFailure('短时间内多次启动，流光已停止自动重试。');
   report(prefix + '已发现新启动，正在确认启动条件。');
-  preflight(info);
+  try { preflight(info); }
+  catch (error) {
+    report(prefix + error.message);
+    return loadFailure('启动检查未通过，当前窗口未加载流光。');
+  }
   // 刚注册到系统的客户端可能还无法响应正常退出请求。给它一点时间完成启动。
   for (let i = 0; i < 12 && !leaving() && !app.isFinishedLaunching; i++) pause(0.1);
   pause(0.12);
   const list = clients();
   const current = list.length === 1 && list[0].processIdentifier === pid && inspect(list[0], uid);
-  if (leaving() || pluginMissing() || paused() || !current || !current.plain || !current.recent || current.name !== info.name)
-    return report(prefix + '进程已变更或超过启动时间，取消接管。');
+  if (leaving() || pluginMissing() || paused() || app.isTerminated || list.length !== 1 || list[0].processIdentifier !== pid)
+    return report(prefix + '进程已变更，取消接管。');
+  if (!current || !current.plain || current.name !== info.name)
+    return loadFailure('未能确认 Codex 已启动，流光未加载。');
+  if (!current.recent) return loadFailure('流光加载超时。');
   report(prefix + '准备完成，正在请求正常退出。');
   retries.push(Date.now());
-  if (!list[0].terminate) return report(prefix + '客户端拒绝正常退出，未强制结束。');
+  if (!list[0].terminate) return loadFailure('Codex 未能正常退出，流光未加载。');
   // 只有本次请求退出的同一个实例结束后才允许重开一次。没有强退或超时重试。
   const deadline = Date.now() + 8000;
   while (!leaving() && Date.now() < deadline) {
@@ -271,15 +322,20 @@ function opened(app, uid) {
       report(prefix + '已退出，正在为新窗口加载流光。');
       const result = command(starter, ['--reopen', info.name]);
       const confirmation = result.ok && result.text.match(/Codex PID (\d+) 已接收流光样式/);
-      if (!confirmation) return report('未确认样式加载。' + result.text);
+      if (!confirmation) {
+        report(prefix + '未确认样式加载。' + result.text);
+        return loadFailure('重新打开 Codex 后，仍无法确认流光是否已加载。');
+      }
       styledPID = Number(confirmation[1]);
       const entry = result.text.indexOf('右上角流光入口已就绪') !== -1
         ? '右上角流光入口已就绪。' : '启动时未确认右上角入口。';
       const notice = result.text.includes('未完成启动更新检查') ? '启动更新检查未完成，已使用本机版。' : '';
-      return report(notice + 'Codex PID ' + styledPID + ' 已接收流光样式。' + entry);
+      report(notice + 'Codex PID ' + styledPID + ' 已接收流光样式。' + entry);
+      if (entry.includes('未确认')) loadFailure('暂时无法确认流光是否已加载。若右上角已出现圆环，可忽略此提示。');
+      return;
     }
   }
-  if (!leaving()) report('未确认退出，本次不再尝试。');
+  if (!leaving()) loadFailure('等待 Codex 退出超时，流光未加载。');
 }
 
 function run(argv) {
@@ -287,6 +343,7 @@ function run(argv) {
   const uid = command('/usr/bin/id', ['-u']).text;
   if (!/^[1-9]\d*$/.test(uid)) throw new Error('请用当前 Mac 登录用户运行。');
   if (argv[0] === '--status') return describe(uid);
+  userID = uid;
   if (argv.length !== 1 || argv[0] !== base) throw new Error('请在 Codex 中启用「输入框流光」插件。');
   readBinding();
 
@@ -305,15 +362,17 @@ function run(argv) {
   let multiple = false;
   while (true) {
     // 首轮及时写入 ready.pid。多实例切换和插件换版期间继续快速复核。
-    waitForClient(seen, !ready || multiple || (missingSince && Date.now() - missingSince < 12000));
+    waitForClient(seen, !ready || multiple || promptTask || (missingSince && Date.now() - missingSince < 12000));
     try {
       if (!ready) {
         report('已开始核对进程。' + describe(uid));
         write('ready.pid', $.NSProcessInfo.processInfo.processIdentifier);
         ready = true;
       }
-      if (pluginMissing()) continue;
+      const missing = pluginMissing();
       const list = clients();
+      handlePrompt(list);
+      if (missing) continue;
       if (paused()) {
         multiple = false;
         seen = list.length === 1 ? list[0].processIdentifier : 0;
@@ -333,7 +392,11 @@ function run(argv) {
       const pid = list[0].processIdentifier;
       if (pid === seen) continue;
       seen = pid;
-      opened(list[0], uid);
+      try { opened(list[0], uid); }
+      catch (error) {
+        report('未自动接管。' + error.message);
+        loadFailure('流光加载失败。');
+      }
     } catch (error) { report('未自动接管。' + error.message); }
   }
 }

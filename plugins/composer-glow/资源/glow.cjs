@@ -9,12 +9,64 @@ const { base, safeFile } = require('./preferences.cjs');
 const { loadInterface, runtimeSignature } = require('./effects.cjs');
 const { initialVersion, sessionRelease, committedVersion } = require('./release.cjs');
 const { latestStable, newer, updateBlocker, installStable, prefetchOnExit } = require('./startup.cjs');
+const { toolbarTimeoutMs } = controls;
 let installing;
 
+// 仅在本机主动预留私有空文件后采样一次会话。固定字段，不接收消息、路径或任意字符串。
+function firstSendLog() {
+  // 源码试用只使用试用脚本旁预留的日志，不占用已安装版的采样次数。
+  const path = __dirname === base
+    ? join(homedir(), 'Library', 'Logs', 'ComposerGlow-first-send.jsonl')
+    : join(__dirname, '../../../scripts/ComposerGlow-first-send.log');
+  let file;
+  function append(row) {
+    const fd = fs.openSync(path, fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_NOFOLLOW);
+    try {
+      const stat = fs.fstatSync(fd);
+      if (stat.dev !== file.dev || stat.ino !== file.ino || stat.nlink !== 1 ||
+          stat.uid !== process.getuid() || (stat.mode & 0o077) || stat.size !== file.size) return false;
+      file.size += fs.writeSync(fd, JSON.stringify(row) + '\n');
+      return true;
+    } finally { fs.closeSync(fd); }
+  }
+  try {
+    file = safeFile(path);
+    if (!file || file.size || (file.mode & 0o077) || Date.now() - file.mtimeMs > 86400000 ||
+        !append({ phase:'ready' })) return;
+  } catch { return; }
+  const until = Date.now() + 30 * 60000;
+  let remaining = 3;
+  return {
+    get limit() { return Date.now() < until ? remaining : 0; },
+    until,
+    record(stats) {
+      if (!this.limit || !stats || !['expired','stopped','disposed','error','timeout','local',
+        'noBubble','noRoute'].includes(stats.reason)) return;
+      const row = { reason:stats.reason };
+      if (['hidden','lostTarget','complete','deadline'].includes(stats.end)) row.end = stats.end;
+      for (const key of ['wait','launch','hit','expires','canvasCost','transferCost','postCost',
+        'received','receivedWall','workerJob','warmOk','warmCost','warmLead','painterCost','first','firstWall',
+        'firstCost','firstViewCost','firstActive','fired','firstHit','firstExpiry','frames','flightFrames',
+        'maxGap','maxGapAt','maxGapDraw','maxGapByTimer','last','ack',
+        'timerFrames','rafCallbacks','rafWaitMax','rafPendingMax',
+        'mainFrames','mainGap','mainGapAt','impact','retargets','finalHit','stop',
+        'maxBubbleRead','trackingFrom','trackingGap','drawsDuringGap','drawGapInWindow',
+        'passLead','passScheduled','passRetimed','borderPrimeCost','borderLead','borderScheduled',
+        'burstFirst','burstLast','burstFrames','burstGap','burstCostMax','burstGapAt',
+        'burstGapDraw','burstGapWait','burstGapResize','burstGapQueue','burstGapScheduled',
+        'burstGapByTimer','burstTimerFrames',
+        'burstGapStamp','burstGapBeforeDraw','mainDuringBurstGap']) {
+        if (Number.isFinite(stats[key])) row[key] = Math.round(stats[key] * 10) / 10;
+      }
+      remaining--;
+      try { if (!append(row)) remaining = 0; } catch { remaining = 0; }
+    }
+  };
+}
+
 // 监听目录才能收到原子替换后的文件事件。只读取已安装的、有可信标记的配置。
-function observeInstallation(onChange, onRemoved, onUpdate, client) {
+function observeInstallation(onChange, onRemoved, onUpdate, client, onReload) {
   const marker = join(base, '.owner');
-  const file = join(base, '外观.json');
   function readOwned(path) {
     const info = fs.lstatSync(path);
     if (!info.isFile() || info.uid !== process.getuid() || info.size > 4096) throw new Error('配置异常');
@@ -53,20 +105,21 @@ function observeInstallation(onChange, onRemoved, onUpdate, client) {
         return;
       }
       if (!installed()) return;
+      try { onReload(); } catch { /* 重载回执不可用时继续处理外观。 */ }
       if (checkUpdate) {
         checkUpdate = false;
         try { onUpdate(); } catch { /* 资源缺失时继续使用原界面，仍处理同批偏好变更。 */ }
       }
-      onChange(appearance.readPreferences(JSON.parse(readOwned(file))));
+      onChange(controls.readAppearance());
     } catch {
-      // 未保存时保留默认外观。遇到缺失或损坏的偏好，保留上次成功应用的样式。
+      // 偏好文件损坏时保留上次成功应用的样式。
     }
   }
   try {
     watcher = fs.watch(base, { persistent: false }, (_, filename) => {
       if (stopped) return;
       if (!filename || filename === '.ui-ready' || filename === '.plugin-paused') checkUpdate = true;
-      else if (filename !== '外观.json' && filename !== '.owner') return;
+      else if (filename !== '.glow-reload' && filename !== '外观.json' && filename !== '外圈.json' && filename !== '.owner') return;
       clearTimeout(timeout);
       timeout = setTimeout(load, 80);
     });
@@ -110,7 +163,7 @@ function observeInstallation(onChange, onRemoved, onUpdate, client) {
   return dispose;
 }
 
-// 启动器只报告第一次加载的结果。连接进程独立于管理面板，随客户端退出。
+// 启动器只报告第一次加载的结果。连接进程随客户端退出。
 if (process.argv[2] === '--session' && process.send) {
   runSession(process.argv[3]);
 } else if (!['ChatGPT', 'Codex'].includes(process.argv[2]) || !hasSessionLockFile()) {
@@ -127,9 +180,14 @@ if (process.argv[2] === '--session' && process.send) {
   worker.unref();
   let done = false;
   const deadline = setTimeout(() => report({
-    error: '等待 35 秒后仍未收到样式确认。请检查输入框，或向「输入框流光」发送「查看流光状态」。'
+    error: '等待流光加载确认超时。请检查输入框，或向「输入框流光」发送「查看流光状态」。'
   }), 35000);
-  worker.once('message', report);
+  worker.on('message', result => {
+    if (done) return;
+    // 样式就绪后单独计时，避免启动较慢时提前截断圆环的 30 秒等待。
+    if (result.stage === 'styled') return deadline.refresh();
+    report(result);
+  });
   worker.once('error', () => report({ error: '无法启动本地样式进程。' }));
   worker.once('exit', () => report({ error: '流光会话已退出，请检查客户端是否已完全关闭。' }));
   function report({ error, message }) {
@@ -183,13 +241,15 @@ function runSession(name) {
   const app = spawn(executable, ['--remote-debugging-pipe'], {
     stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe']
   });
-  const styled = 'Codex PID ' + app.pid + ' 已接收流光样式。';
   app.once('error', () => notify({ error: '无法启动客户端，请检查安装位置。' }));
   const [, , , output, input] = app.stdio;
   if (!output || !input) return;
   const pending = new Map(), attached = new Set(), sessions = new Map();
-  let nextId = 0, closed = false;
+  let nextId = 0, closed = false, introPending = true;
   let current = appearance.defaults, removed = false;
+  const flightLog = firstSendLog();
+  const styled = 'Codex PID ' + app.pid + ' 已接收流光样式。' +
+    (flightLog && __dirname !== base ? '已开启本次首发采样。' : '');
   function updateInterface() {
     if (closed || removed) return;
     const version = committedVersion();
@@ -203,7 +263,7 @@ function runSession(name) {
     for (const [sid, state] of sessions) requestUpgrade(sid, state);
   }
   function requestUpgrade(sid, state) {
-    if (closed || removed || !state.controller || state.ui === latest) return;
+    if (closed || removed || !state.controller || (!state.reload && state.ui === latest)) return;
     void request('Runtime.callFunctionOn', {
       objectId:state.controller, functionDeclaration:'function (info) { this.requestUpgrade(info); }',
       arguments:[{ value:{ current:state.ui.version, ready:latest.version } }], silent:true
@@ -228,12 +288,56 @@ function runSession(name) {
     // 发起调整的窗口写入正式样式后再撤掉预览，防止短暂跳回旧色。
     if (source) return apply(source);
   }
-  // 插件卸载清理最后移除安装标记，所有已连接窗口随之撤回样式和按钮。
-  const stopWatching = observeInstallation(setAppearance, deactivate, updateInterface, name);
+  // 只接受发给此进程的新请求，旧控件迟到的挂载消息不能确认新请求。
+  let controlsMounted = false;
+  let ticket = require('node:crypto').randomUUID();
+  function receipt(status, initial = false) {
+    if (removed || !app.pid || (closed && status !== 'closed')) return;
+    try {
+      if (!initial) {
+        const previous = controls.readReload();
+        if (previous?.pid !== app.pid || (status !== 'closed' && previous.ticket !== ticket) || previous.status === status) return;
+      }
+      controls.writeReload(app.pid, ticket, status);
+    } catch { /* 未安装常驻的单次启动仍能使用样式。 */ }
+  }
+  // 在已有连接中重发本次会话的样式和控件。已打开的浮层沿用空闲交接逻辑。
+  function checkReload() {
+    if (closed || removed) return;
+    const action = controls.readReload();
+    if (!action || action.pid !== app.pid || action.status !== 'request' ||
+        action.ticket === ticket || Date.now() - action.time > toolbarTimeoutMs) return;
+    ticket = action.ticket;
+    controlsMounted = false;
+    for (const [sid, state] of sessions) {
+      if (state.controller) {
+        state.reload = ticket;
+        requestUpgrade(sid, state);
+      } else if (state.ready && !state.loading && !state.toolbar) {
+        state.retries = 0;
+        state.text = null;
+        void apply(sid);
+      }
+    }
+    // 首次发现窗口失败时，也通过原连接重新查询。connect 会跳过已连接的窗口。
+    void discover().then(() => request('Target.getTargets', { filter:[{ type:'page' }] }))
+      .then(({ targetInfos }) => targetInfos.forEach(target => void connect(target))).catch(() => {});
+  }
+  // 同一客户端的窗口共用回执。最后一个可见入口消失时撤销旧的成功状态。
+  function syncEntry() {
+    if (closed || removed) return;
+    const shown = Array.from(sessions.values()).some(state => state.mountTicket === ticket && state.shown);
+    if (shown) receipt('mounted');
+    else if (controlsMounted) receipt('connected');
+    controlsMounted = shown;
+  }
+  receipt('connected', true);
+  const stopWatching = observeInstallation(setAppearance, deactivate, updateInterface, name, checkReload);
 
   function close() {
     if (closed) return;
     closed = true;
+    receipt('closed');
     stopWatching();
     notify({ error: '样式连接已结束。请确认旧客户端已完全退出，并检查当前版本是否支持调试管道。' });
     for (const reply of pending.values()) reply(null);
@@ -364,9 +468,20 @@ function runSession(name) {
     if (removed) return { removed: true };
     const version = sessions.get(sid).ui.version;
     switch (event?.kind) {
-      case 'mounted':
-        notify({ message: styled + '右上角流光入口已就绪。' });
+      case 'flightStats':
+        flightLog?.record(event.stats);
+        return {};
+      case 'visibility':
+      case 'mounted': {
+        const state = sessions.get(sid);
+        state.shown = event.kind === 'mounted' || event.shown === true;
+        if (state.mountTicket === ticket) {
+          syncEntry();
+          if (state.shown) notify({ message: styled + '右上角流光入口已就绪。' });
+        }
+        if (event.kind === 'visibility') return {};
         return { settings: current, release: sessionRelease(version) };
+      }
       case 'read':
         return { settings: current, release: sessionRelease(version), ...paletteState() };
       case 'checkVersion':
@@ -386,7 +501,7 @@ function runSession(name) {
       }
       case 'status': {
         // 详细诊断只留给安装工具，浮层只展示对下次打开的影响。
-        const { installed, enabled, running } = await controls.manage(null);
+        const { installed, enabled, running } = await controls.status();
         const status = !installed || !enabled ? '下次打开时不会自动加载' :
           running ? '运行正常' : '自动加载暂不可用';
         return { status, release: sessionRelease(version, installed && enabled && running), ...paletteState() };
@@ -400,6 +515,8 @@ function runSession(name) {
     const objectId = state.controller;
     if (!objectId) return;
     state.controller = null;
+    state.shown = false;
+    syncEntry();
     await disposeController(sid, objectId);
   }
   async function disposeController(sid, objectId) {
@@ -435,8 +552,9 @@ function runSession(name) {
 
   // 沿用原有的 next() 消息循环，旧控件确认空闲后才交接。失败时恢复该窗口的样式。
   async function upgrade(sid, state, key, live) {
-    const candidate = latest;
-    if (candidate === state.ui || committedVersion() !== candidate.version) return;
+    const reload = state.reload;
+    const candidate = reload ? state.ui : latest;
+    if (!reload && (candidate === state.ui || committedVersion() !== candidate.version)) return;
     if (state.loading) {
       state.upgradePending = true;
       return;
@@ -444,8 +562,9 @@ function runSession(name) {
     state.loading = key;
     const objectId = state.controller;
     try {
+      if (reload) state.text = null;
       if (!await writeStyle(sid, state, key, candidate) || !live() ||
-          candidate !== latest || committedVersion() !== candidate.version) return;
+          (!reload && (candidate !== latest || committedVersion() !== candidate.version))) return;
       const { result, exceptionDetails } = await request('Runtime.callFunctionOn', {
         objectId, functionDeclaration:'function () { return this.replace(' + candidate.factory + '); }',
         silent:true
@@ -454,6 +573,10 @@ function runSession(name) {
       if (!live()) return void disposeController(sid, result.objectId);
       state.controller = result.objectId;
       state.ui = candidate;
+      state.shown = false;
+      state.mountTicket = reload || ticket;
+      syncEntry();
+      if (state.reload === reload) state.reload = null;
       // 后续窗口只直接加载至少成功交接过一次的资源。
       if (latest === candidate) active = candidate;
       void request('Runtime.releaseObject', { objectId }, sid).catch(() => {});
@@ -474,16 +597,21 @@ function runSession(name) {
     try {
       const world = await request('Page.createIsolatedWorld', { frameId, worldName: 'ComposerGlowControls' }, sid);
       if (!live()) return;
+      const intro = introPending && current.mode === 'animated' ? state.ui.intro : null;
+      introPending = false;
       const { result, exceptionDetails } = await request('Runtime.evaluate', {
         contextId: world.executionContextId,
-        expression: state.ui.factory + '()',
+        expression: state.ui.factory + (intro ? '(undefined, ' + intro + ')' : '()'),
         silent: true
       }, sid);
       if (exceptionDetails || !result?.objectId) throw new Error('浮层未初始化');
       if (!live()) return void disposeController(sid, result.objectId);
       state.controller = result.objectId;
+      state.mountTicket = ticket;
+      state.reload = null;
       requestUpgrade(sid, state);
-      let reply = { speed:current.speed };
+      const initialReply = () => ({ speed:current.speed, flightSamples:flightLog?.limit, flightUntil:flightLog?.until });
+      let reply = initialReply();
       const receive = 'function (reply) { return this.next(reply); }';
       let handler = receive;
       while (live()) {
@@ -498,7 +626,7 @@ function runSession(name) {
         handler = event.kind === 'read' && event.init === true ? state.ui.openPanel : receive;
         if (event.kind === 'upgrade') {
           await upgrade(sid, state, key, live).catch(() => {});
-          reply = { speed:current.speed, release:sessionRelease(state.ui.version) };
+          reply = { ...initialReply(), release:sessionRelease(state.ui.version) };
           continue;
         }
         try { reply = await toolbarAction(event, sid); }
@@ -542,12 +670,15 @@ function runSession(name) {
           state.text = null;
           state.retries = 0;
           state.controller = null;
+          state.shown = false;
+          syncEntry();
         }
         if (!await writeStyle(sid, state, key, state.ui)) return;
         if (!frameTree.frame.parentId) void attachToolbar(sid, state, id, key);
         // 标题栏略晚于页面加载。入口迟到或当前页面没有标题栏时，仅确认已收到样式。
         if (!reported && !fallbackReport) {
-          fallbackReport = setTimeout(() => notify({ message: styled + '启动时未确认右上角入口。' }), 4500);
+          if (process.connected) process.send({ stage:'styled' }, () => {});
+          fallbackReport = setTimeout(() => notify({ message: styled + '启动时未确认右上角入口。' }), toolbarTimeoutMs);
         }
       } finally {
         if (state.loading === key) {
@@ -608,11 +739,13 @@ function runSession(name) {
       const old = sessions.get(params.sessionId);
       if (old) attached.delete(old.targetId);
       sessions.delete(params.sessionId);
+      syncEntry();
     } else if (method === 'Target.targetDestroyed') {
       attached.delete(params.targetId);
       for (const [sid, state] of sessions) {
         if (state.targetId === params.targetId) sessions.delete(sid);
       }
+      syncEntry();
     }
   }
 
@@ -631,6 +764,8 @@ function runSession(name) {
       }
     }
   });
-  request('Target.setDiscoverTargets', { discover: true, filter: [{ type: 'page' }] })
-    .catch(() => notify({ error: '当前客户端未确认窗口发现请求，请检查版本兼容性。' }));
+  function discover() {
+    return request('Target.setDiscoverTargets', { discover: true, filter: [{ type: 'page' }] });
+  }
+  discover().catch(() => notify({ error: '当前客户端未确认窗口发现请求，请检查版本兼容性。' }));
 }

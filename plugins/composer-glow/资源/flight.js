@@ -5,7 +5,7 @@ function glowSendDurationFactor(previewFactor = 1) {
   return previewFactor === 1 ? 1 / .7 : previewFactor;
 }
 
-// 首次发射才计算固定图形。不同消息只共享方向和比例，各自保留画布、颜色和动画进度。
+// 预热和实际绘制共享固定图形。不同消息各自保留画布、颜色和动画进度。
 let glowFlightShapes;
 function makeGlowFlightShapes() {
   // 聚气时的星芒，发射时逐渐隐入白芯。
@@ -60,13 +60,20 @@ function createGlowPainter(canvas, { palette, q, initialRadius, gather, factor, 
   let x,cy,buttonRadius,radius,span,pad,joined,t,travel;
   let minX,minY,w,h,clearX,clearY,clearW=0,clearH=0;
   function setView(view) {
-    if (minX===view.left && minY===view.top && w===view.w && h===view.h) return;
+    if (minX===view.left && minY===view.top && w===view.w && h===view.h) return false;
     ({left:minX, top:minY, w, h}=view);
-    canvas.width=view.pw;
-    canvas.height=view.ph;
+    // 首帧已在移交前定好尺寸。仅变换坐标时仍需按旧坐标清除上一帧。
+    const resized=canvas.width!==view.pw || canvas.height!==view.ph;
+    if (!resized) {
+      if (clearW) ctx.clearRect(clearX,clearY,clearW,clearH);
+    } else {
+      if (canvas.width!==view.pw) canvas.width=view.pw;
+      if (canvas.height!==view.ph) canvas.height=view.ph;
+    }
     const sx=canvas.width/w, sy=canvas.height/h;
     ctx.setTransform(sx,0,0,sy,-minX*sx,-minY*sy);
     clearW=0;
+    return resized;
   }
   function prepare(left,top,right,bottom) {
     if (clearW) ctx.clearRect(clearX,clearY,clearW,clearH);
@@ -401,9 +408,13 @@ function createGlowPainter(canvas, { palette, q, initialRadius, gather, factor, 
     ctx.restore();
   }
 
-  return function paint(plan, now) {
+  return function paint(plan, now, sample) {
     ({ x,cy,buttonRadius,radius,span,pad,joined }=plan);
-    setView(plan.view);
+    const firstStats=sample && !sample.stats.frames && sample.stats;
+    const viewStart=firstStats && performance.now();
+    const resized=setView(plan.view);
+    if (firstStats) firstStats.firstViewCost=performance.now()-viewStart;
+    if (sample) sample.resized=resized;
     t=(now-plan.launch)/factor;
     if (!plan.fired) t=Math.min(t,-.28*gather);
     if (t<=0) {
@@ -436,54 +447,219 @@ function createGlowPainter(canvas, { palette, q, initialRadius, gather, factor, 
 
 // 一个窗口只启动一个绘制线程。连续发送的每条消息独立计时，共用帧回调。
 function runGlowFlightWorker() {
+  // 在小画布上走一次真实聚气绘制，预先初始化图形、渐变和路径。画布不挂到页面上。
+  const warmStart=performance.now();
+  let warmOk=0;
+  try {
+    const canvas=new OffscreenCanvas(128,128);
+    const palette={first:'#26d7ab',second:'#2687ff',beam:'#86eaff',center:'#ffffff'};
+    const draw=createGlowPainter(canvas,{palette,q:0,initialRadius:14,gather:126,factor:1});
+    draw({x:64,cy:64,buttonRadius:16,radius:14,launch:126,endX:64,endY:0,
+      view:{left:0,top:0,w:128,h:128,pw:128,ph:128}},63);
+    canvas.transferToImageBitmap().close();
+    warmOk=1;
+  } catch { /* 预热失败时仍允许真实画布尝试独立绘制。 */ }
+  const warmEnd=performance.now();
   const jobs=new Map();
-  let frame=0;
-  function render() {
-    frame=0;
-    const now=performance.timeOrigin+performance.now();
+  // 只保留首发计时，画布自然结束后仍能在收到 stop 时汇总。逐帧不跨线程发消息。
+  const samples=new Map();
+  const fallbackDelay=24, minAfterFill=8;
+  let workerJob=0, pendingTick;
+  function cancelTick() {
+    if (!pendingTick) return;
+    cancelAnimationFrame(pendingTick.frame);
+    clearTimeout(pendingTick.timer);
+    pendingTick=null;
+  }
+  function requestFrame(tick) {
+    tick.requested=performance.now();
+    tick.frame=requestAnimationFrame(stamp=>{
+      if (pendingTick!==tick) return;
+      const entered=performance.now();
+      // 即使刚补过帧，也记录原回调实际迟到了多久。
+      for (const [id,sample] of samples) {
+        if (!jobs.get(id)?.active) continue;
+        const wait=entered-Math.max(tick.requested,sample.received);
+        sample.stats.rafCallbacks++;
+        sample.stats.rafWaitMax=Math.max(sample.stats.rafWaitMax,wait);
+      }
+      // 刚画完就收到回调时，保留下一次补帧的期限，避免连画两次。
+      if (tick.lastFill!=null && entered-tick.lastFill<minAfterFill) return requestFrame(tick);
+      clearTimeout(tick.timer);
+      pendingTick=null;
+      if (render(tick,entered,stamp)) schedule();
+    });
+  }
+  function armTimer(tick) {
+    tick.armed=performance.now();
+    tick.timer=setTimeout(()=>{
+      if (pendingTick!==tick) return;
+      // 保留正在等待的帧请求。长时间没有回调时，按真实经过的时间继续画。
+      tick.lastFill=performance.now();
+      if (render(tick,tick.lastFill)) armTimer(tick);
+      else cancelTick();
+    },fallbackDelay);
+  }
+  function schedule() {
+    const tick=pendingTick={};
+    requestFrame(tick);
+    armTimer(tick);
+  }
+  function render(tick,entered,stamp) {
+    const now=performance.timeOrigin+entered, byTimer=stamp==null;
     let more=false;
     for (const [id,job] of jobs) {
       if (!job.active) continue;
-      job.active=job.draw(job.plan,now-job.epoch);
+      const sample=samples.size && samples.get(id);
+      const stats=sample && sample.stats;
+      const wall=stats && !stats.frames ? Date.now()-sample.wall : 0;
+      const start=stats && performance.now();
+      job.active=job.draw(job.plan,now-job.epoch,sample);
+      if (stats) {
+        const end=performance.now(), cost=end-start;
+        const t=now-job.epoch-sample.sent;
+        if (!stats.frames) {
+          stats.first=t;
+          stats.firstWall=wall;
+          stats.firstCost=cost;
+          stats.firstActive=+job.active;
+          stats.fired=+job.plan.fired;
+          stats.firstHit=job.plan.hit-sample.sent;
+          stats.firstExpiry=stats.firstHit+sample.burst;
+        } else if (t-stats.last>stats.maxGap) {
+          stats.maxGap=t-stats.last;
+          stats.maxGapAt=t;
+          stats.maxGapDraw=sample.lastCost;
+          stats.maxGapByTimer=+byTimer;
+        }
+        stats.frames++;
+        if (byTimer) {
+          // 动画可能先于原生回调结束，单独保留补画时已观察到的等待下限。
+          const pending=entered-Math.max(tick.requested,sample.received);
+          stats.rafPendingMax=Math.max(stats.rafPendingMax,pending);
+          if (job.active) stats.timerFrames++;
+        }
+        sample.draws.push(t);
+        const hit=job.plan.hit-sample.sent;
+        if (t>=job.plan.launch-sample.sent && t<hit) stats.flightFrames++;
+        // 只计实际绘制碎光的帧，不含结束时清空画布的那一帧。
+        if (job.active && job.plan.fired && t>=hit) {
+          if (byTimer) stats.burstTimerFrames++;
+          stats.burstFirst ??= t;
+          stats.burstCostMax=Math.max(stats.burstCostMax ?? 0,cost);
+          // 只拆分同一个最长帧间隔。首次命中到首帧的等待由 burstFirst 单独记录。
+          if (sample.burstStart!=null && start-sample.burstStart>(stats.burstGap ?? 0)) {
+            stats.burstGap=start-sample.burstStart;
+            stats.burstGapAt=t+(start-entered);
+            stats.burstGapDraw=sample.burstEnd-sample.burstStart;
+            stats.burstGapWait=start-sample.burstEnd;
+            stats.burstGapResize=sample.burstResized;
+            stats.burstGapQueue=tick.armed-sample.burstEnd;
+            stats.burstGapScheduled=entered-tick.armed;
+            stats.burstGapByTimer=+byTimer;
+            stats.burstGapStamp=!byTimer && sample.stamp!=null ? stamp-sample.stamp : undefined;
+            stats.burstGapBeforeDraw=start-entered;
+          }
+          sample.burstStart=start;
+          sample.burstEnd=end;
+          sample.burstResized=+sample.resized;
+          stats.burstLast=t;
+          stats.burstFrames=(stats.burstFrames ?? 0)+1;
+        } else sample.burstStart=null;
+        sample.stamp=stamp;
+        sample.lastCost=cost;
+        stats.last=t;
+      }
       if (!job.started) {
         job.started=true;
-        self.postMessage(id);
+        // 把首帧结果随原有确认一起送回，切到后台销毁线程时仍可判断有没有提前结束。
+        self.postMessage(stats ? {id,ack:stats} : id);
       }
       if (job.active) more=true;
       else if (job.plan.fired) jobs.delete(id);
     }
-    if (more) frame=requestAnimationFrame(render);
+    return more;
   }
-  self.onmessage=({data:{id,canvas,config,epoch,plan}})=>{
-    if (!plan) { jobs.delete(id); return; }
-    if (canvas) jobs.set(id,{ draw:createGlowPainter(canvas,config),epoch });
+  self.onmessage=({data:{id,canvas,config,epoch,plan,timing,trackingWindow}})=>{
+    if (!plan) {
+      const sample=samples.get(id);
+      if (sample) {
+        const {stats}=sample;
+        stats.reason=jobs.has(id) ? 'stopped' : 'expired';
+        // 只在结束时对齐两个线程的时间。统计飞行中页面跟踪中断期间的绘制，不把绘制当成上屏。
+        if (trackingWindow) {
+          const {from,to}=trackingWindow;
+          let last=from, gap=0, count=0;
+          for (const t of sample.draws) {
+            if (t<=from || t>=to) continue;
+            gap=Math.max(gap,t-last);
+            last=t;
+            count++;
+          }
+          stats.drawsDuringGap=count;
+          stats.drawGapInWindow=Math.max(gap,to-last);
+        }
+        samples.delete(id);
+        self.postMessage({id,stats});
+      }
+      jobs.delete(id);
+      if (pendingTick && ![...jobs.values()].some(job=>job.active)) cancelTick();
+      return;
+    }
+    if (canvas) {
+      const received=timing && performance.now(), wallNow=timing && Date.now();
+      workerJob++;
+      const before=timing && performance.now();
+      const draw=createGlowPainter(canvas,config);
+      if (timing) {
+        const painterCost=performance.now()-before;
+        const {sent,wall}=timing;
+        samples.set(id,{sent,wall,received,draws:[],burst:config.burstDuration*config.factor,stats:{
+          received:performance.timeOrigin+received-epoch-sent,receivedWall:wallNow-wall,
+          workerJob,warmOk,warmCost:warmEnd-warmStart,warmLead:epoch+sent-performance.timeOrigin-warmEnd,
+          painterCost,frames:0,flightFrames:0,maxGap:0,
+          timerFrames:0,burstTimerFrames:0,rafCallbacks:0,rafWaitMax:0,rafPendingMax:0}});
+      }
+      jobs.set(id,{draw,epoch});
+    }
     const job=jobs.get(id);
     if (!job) return;
     job.plan=plan;
     job.active=true;
-    if (!frame) frame=requestAnimationFrame(render);
+    if (!pendingTick) schedule();
   };
 }
 
-// 首次提交时才创建。仅在本窗口的动画存活期间保留其状态，不传正文或 DOM。
+// 窗口可见且允许动效时复用线程。空闲时不请求帧，每条消息结束就释放它的画布。
 function createGlowFlightPool(allowed, report) {
-  let worker, url, idle, serial=0;
+  let worker, url, serial=0;
   const jobs=new Map();
-  function dispose() {
-    clearTimeout(idle);
+  const probes=new Map();
+  function finishProbe(id,stats) {
+    const probe=probes.get(id);
+    if (!probe) return;
+    probes.delete(id);
+    // 对齐碎光最长的两帧之间页面跟踪回调的次数，不传逐帧记录。
+    if (stats.burstGap) {
+      const to=stats.burstGapAt, from=to-stats.burstGap;
+      stats.mainDuringBurstGap=probe.ticks.filter(t=>t>from && t<to).length;
+    }
+    probe.report({...probe.stats,...stats});
+  }
+  function dispose(reason='disposed') {
     worker?.terminate();
     worker=null;
     if (url) URL.revokeObjectURL(url);
     url=null;
+    for (const id of probes.keys()) finishProbe(id,{reason});
   }
   function release(id) {
     clearTimeout(jobs.get(id)?.timer);
     jobs.delete(id);
-    if (!jobs.size && worker) idle=setTimeout(dispose,10000);
   }
-  function fail() {
+  function fail(reason='error') {
     allowed=false;
-    dispose();
+    dispose(reason);
     for (const [id,job] of jobs) {
       release(id);
       job.fallback();
@@ -498,8 +674,11 @@ function createGlowFlightPool(allowed, report) {
         createGlowPainter,'('+runGlowFlightWorker+')();'].join('\n');
       url=URL.createObjectURL(new Blob([code],{type:'text/javascript'}));
       const thread=worker=new Worker(url,{name:'ComposerGlowFlight'});
-      thread.onmessage=({data:id})=>{
+      thread.onmessage=({data})=>{
         if (thread!==worker) return;
+        if (data.stats) return finishProbe(data.id,data.stats);
+        const id=data.id ?? data, probe=probes.get(id);
+        if (probe) Object.assign(probe.stats,data.ack,{ack:performance.now()-probe.sent});
         const job=jobs.get(id);
         if (!job) return;
         clearTimeout(job.timer);
@@ -510,28 +689,47 @@ function createGlowFlightPool(allowed, report) {
         event.preventDefault();
         fail();
       };
-      idle=setTimeout(dispose,10000);
     } catch { fail(); }
   }
-  function start(element,config,plan,fallback) {
+  function start(element,config,plan,fallback,probe) {
     warm();
-    if (!worker) return fallback(false);
-    clearTimeout(idle);
+    if (!worker) {
+      if (probe) probe.report({reason:'local',wait:performance.now()-probe.start});
+      return fallback(false);
+    }
     const id=++serial;
     try {
       // 必须先移交控制权。移交后的 DOM 画布不能再获取 2D 上下文。
+      const transferStart=probe && performance.now();
       const canvas=element.transferControlToOffscreen();
-      worker.postMessage({id,canvas,config,plan,epoch:performance.timeOrigin},[canvas]);
+      const message={id,canvas,config,plan,epoch:performance.timeOrigin};
+      if (probe) {
+        const sent=probe.sent=performance.now();
+        probe.stats.transferCost=sent-transferStart;
+        probe.ticks=[];
+        message.timing={sent,wall:Date.now()};
+        Object.assign(probe.stats,{wait:sent-probe.start,launch:plan.launch-sent,hit:plan.hit-sent,
+          expires:plan.hit-sent+config.burstDuration*config.factor,mainFrames:0,mainGap:0,retargets:0});
+        probes.set(id,probe);
+      }
+      const postStart=probe && performance.now();
+      worker.postMessage(message,[canvas]);
+      if (probe) probe.stats.postCost=performance.now()-postStart;
     } catch {
+      if (probe && !probes.has(id)) probe.report({reason:'error',wait:performance.now()-probe.start});
       fail();
       return fallback();
     }
-    jobs.set(id,{fallback,timer:setTimeout(fail,1000)});
+    jobs.set(id,{fallback,timer:setTimeout(()=>fail('timeout'),1000)});
     return {
       update(next) { worker.postMessage({id,plan:next}); },
       stop() {
         if (!jobs.has(id)) return;
-        worker.postMessage({id});
+        if (probe) {
+          probe.stats.stop=performance.now()-probe.sent;
+          probe.stats.finalHit=plan.hit-probe.sent;
+        }
+        worker.postMessage(probe ? {id,trackingWindow:probe.trackingWindow} : {id});
         release(id);
       }
     };
@@ -540,7 +738,7 @@ function createGlowFlightPool(allowed, report) {
 }
 
 // 主线程负责测量按钮和气泡。发射时一次给出完整轨迹和命中时间，不用每帧催促 Worker。
-function createGlowFlight(source,count,palette,previewFactor,intake,pool) {
+function createGlowFlight(source,count,palette,previewFactor,intake,pool,probe) {
   const factor=glowSendDurationFactor(previewFactor);
   // 单字用最小尺寸，21 字达到增幅的一半，长文逐渐趋近上限。
   const extra=Math.max(0,count-1), q=extra/(extra+20);
@@ -551,7 +749,7 @@ function createGlowFlight(source,count,palette,previewFactor,intake,pool) {
   const config={palette,q,initialRadius,gather,burstDuration,factor,absorbing};
   const plan={x:source.left+source.width/2,cy:source.top+source.height/2,buttonRadius,
     radius:initialRadius,span:34+79*q,pad:0,joined:0,progress:0,fired:false};
-  let canvas,job,draw,drawFrame,frame,timeout,hold,reveal,rebound,getBubble,arrive,done;
+  let canvas,job,draw,drawFrame,frame,timeout,hold,reveal,rebound,pass,getBubble,arrive,done;
   let stopped=false,delivered=false,speed;
   function releaseCanvas() {
     cancelAnimationFrame(drawFrame);
@@ -569,6 +767,8 @@ function createGlowFlight(source,count,palette,previewFactor,intake,pool) {
     hold?.cancel();
     reveal?.cancel();
     rebound?.cancel();
+    // 正常命中后绕边会比画布持续更久，由它自己收尾。
+    if (!delivered) pass?.stop();
     releaseCanvas();
     done?.();
   }
@@ -619,14 +819,18 @@ function createGlowFlight(source,count,palette,previewFactor,intake,pool) {
   }
   function present() {
     if (!canvas) {
+      const before=probe && performance.now();
       canvas=document.createElement('canvas');
       canvas.className='cg-flight';
       canvas.setAttribute('aria-hidden','true');
       Object.assign(canvas.style,{position:'fixed',left:'0',top:'0',pointerEvents:'none',
         zIndex:'2147483645',maxWidth:'none',maxHeight:'none',contain:'strict'});
       fit();
+      canvas.width=plan.view.pw;
+      canvas.height=plan.view.ph;
       document.body.append(canvas);
-      job=pool.start(canvas,config,plan,fallback);
+      if (probe) probe.stats.canvasCost=performance.now()-before;
+      job=pool.start(canvas,config,plan,fallback,probe);
     } else {
       fit();
       if (job) job.update(plan);
@@ -661,14 +865,16 @@ function createGlowFlight(source,count,palette,previewFactor,intake,pool) {
     }
     frame=requestAnimationFrame(grow);
   }
-  function revealBubble(bubble,now) {
-    // 目标一就位就显示文字。聚气已提前开始时，入场只用剩下的时间，起飞前完全显形。
+  function animateBubble(bubble,now,animateEntry) {
     const transformOrigin='50% 100%';
-    reveal=bubble.animate([
-      {opacity:.45,transform:'scale(.965)',transformOrigin},
-      {opacity:1,transform:'scale(1)',transformOrigin}
-    ],{duration:Math.min(110*factor,plan.launch-now),easing:'ease-out',fill:'both'});
-    reveal.startTime=now;
+    if (animateEntry) {
+      // 聚气已提前开始时，入场只用剩下的时间，起飞前完全显形。
+      reveal=bubble.animate([
+        {opacity:.45,transform:'scale(.965)',transformOrigin},
+        {opacity:1,transform:'scale(1)',transformOrigin}
+      ],{duration:Math.min(110*factor,plan.launch-now),easing:'ease-out',fill:'both'});
+      reveal.startTime=now;
+    }
     // 单独排好命中回弹。滚动只校准回弹时刻，避免气泡重新变暗。
     rebound=bubble.animate([
       {transform:'scaleY(1)',transformOrigin,easing:'cubic-bezier(.24,.5,.32,1)'},
@@ -681,6 +887,7 @@ function createGlowFlight(source,count,palette,previewFactor,intake,pool) {
   function retarget(rect,now) {
     const endX=rect.left+rect.width/2, endY=rect.bottom;
     if (Math.abs(endX-plan.endX)<.25 && Math.abs(endY-plan.endY)<.25) return;
+    if (probe && job) probe.stats.retargets++;
     if (now<plan.hit) {
       const p=glowFlightProgress(plan,now);
       plan.fromX+=(plan.endX-plan.fromX)*p;
@@ -695,23 +902,53 @@ function createGlowFlight(source,count,palette,previewFactor,intake,pool) {
       const crossed=endY>=plan.fromY && remaining<=Math.min(plan.radius,rect.width/2);
       plan.hit=plan.at+(crossed || !speed ? 0 : remaining/speed);
       // 只有目标移动才校准。微小的滚动和小数像素抖动无需重排时间轴。
-      if (Math.abs(rebound.startTime-plan.hit)>20) rebound.startTime=plan.hit;
+      if (Math.abs(rebound.startTime-plan.hit)>4) {
+        rebound.startTime=plan.hit;
+        pass.schedule(plan.hit);
+        if (probe && job) probe.stats.passRetimed=performance.now()-probe.sent;
+      }
     }
     plan.endX=endX;
     plan.endY=endY;
     present();
   }
   function track(frameTime) {
-    if (stopped || document.hidden) return stop();
+    if (stopped || document.hidden) {
+      if (probe && job) probe.stats.end='hidden';
+      return stop();
+    }
+    const readStart=probe && job ? performance.now() : 0;
     const sample=getBubble(frameTime), live=sample?.rect;
+    const readCost=probe && job ? performance.now()-readStart : 0;
     if (!live || live.bottom<=0 || live.bottom>innerHeight ||
-        live.right<=0 || live.left>=innerWidth) return stop();
-    if (reveal.effect.target!==sample.target) {
-      reveal.effect.target=sample.target;
+        live.right<=0 || live.left>=innerWidth) {
+      if (probe && job) probe.stats.end='lostTarget';
+      return stop();
+    }
+    if (rebound.effect.target!==sample.target) {
+      if (reveal) reveal.effect.target=sample.target;
       rebound.effect.target=sample.target;
     }
     // 页面线程刚恢复时，帧时间戳可能早于 Worker 已经画出的命中帧。
     const now=performance.now();
+    if (probe && job) {
+      const {stats,sent}=probe, previous=probe.last ?? sent;
+      stats.mainFrames++;
+      probe.ticks.push(now-sent);
+      if (now-previous>stats.mainGap) {
+        stats.mainGap=now-previous;
+        stats.mainGapAt=now-sent;
+      }
+      stats.maxBubbleRead=Math.max(stats.maxBubbleRead ?? 0,readCost);
+      // 去掉起飞前的聚气和命中后的碎光，两端都以发送绘制任务为零点。
+      const from=Math.max(previous,plan.launch)-sent, to=Math.min(now,plan.hit)-sent;
+      if (to-from>(stats.trackingGap ?? 0)) {
+        stats.trackingGap=to-from;
+        stats.trackingFrom=from;
+        probe.trackingWindow={from,to};
+      }
+      probe.last=now;
+    }
     if (intake && now>=plan.launch-.22*gather*factor) {
       intake.dispose();
       intake=null;
@@ -720,9 +957,14 @@ function createGlowFlight(source,count,palette,previewFactor,intake,pool) {
     const elapsed=now-plan.hit;
     if (elapsed>=0 && !delivered) {
       delivered=true;
-      arrive(frameTime,Math.max(0,frameTime-plan.hit));
+      if (probe && job) {
+        probe.stats.impact=now-probe.sent;
+        if (pass.startTime!=null) probe.stats.passScheduled=pass.startTime-probe.sent;
+      }
+      arrive();
     }
     if (elapsed>=burstDuration*factor) {
+      if (probe && job) probe.stats.end='complete';
       releaseCanvas();
       if (rebound.playState==='finished' || elapsed>=settle*factor) return stop();
       rebound.onfinish=rebound.oncancel=stop;
@@ -730,21 +972,26 @@ function createGlowFlight(source,count,palette,previewFactor,intake,pool) {
     }
     frame=requestAnimationFrame(track);
   }
-  function fire(origin,follow,onImpact,onDone) {
+  function fire(origin,follow,preparePass,onImpact,onDone) {
     cancelAnimationFrame(frame);
     hold?.cancel();
     hold=null;
     getBubble=follow;
     arrive=onImpact;
     done=onDone;
-    const {target:bubble,rect:card}=getBubble();
+    const {target:bubble,rect:card,animateEntry=true}=getBubble();
     // 气泡布局或宿主任务可能已经用掉整帧。不要把提交前的等待算进飞行进度。
     const now=performance.now();
     moveOrigin(origin);
     const endX=card.left+card.width/2, endY=card.bottom;
     if (stopped || plan.cy<=endY) {
-      if (stopped) { arrive(now); done(); return; }
-      frame=requestAnimationFrame(time=>{ arrive(time); stop(); });
+      if (probe) probe.report({reason:'noRoute',wait:now-probe.start});
+      if (stopped) { preparePass(now); arrive(); done(); return; }
+      frame=requestAnimationFrame(time=>{
+        if (getBubble(time)) preparePass(time);
+        arrive();
+        stop();
+      });
       return;
     }
     const distance=Math.hypot(endX-plan.x,endY-plan.cy);
@@ -756,11 +1003,17 @@ function createGlowFlight(source,count,palette,previewFactor,intake,pool) {
       fromX:plan.x,fromY:plan.cy,joined:Math.max(0,1-(launch-now)/(gather*factor)),
       radius:Math.min(15,Math.max(5,(distance-origin.height/2)*.17))*radiusScale,
       span,pad:Math.max(72,Math.ceil(span*1.5)+2)});
-    revealBubble(bubble,now);
+    // 先登记跟踪回调，共用每帧的气泡位置。绕边先读取布局尺寸，再挂载画布和回弹。
+    frame=requestAnimationFrame(track);
+    pass=preparePass(plan.hit);
+    if (probe && pass.startTime!=null) probe.stats.passLead=plan.hit-performance.now();
+    animateBubble(bubble,now,animateEntry);
     present();
     if (stopped) return;
-    frame=requestAnimationFrame(track);
-    timeout=setTimeout(stop,plan.hit-now+(Math.max(settle,burstDuration)+1400)*factor);
+    timeout=setTimeout(()=>{
+      if (probe && job) probe.stats.end='deadline';
+      stop();
+    },plan.hit-now+(Math.max(settle,burstDuration)+1400)*factor);
   }
   return { prime, followButton, fire, stop };
 }

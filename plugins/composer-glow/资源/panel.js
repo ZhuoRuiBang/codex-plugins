@@ -1,7 +1,7 @@
 'use strict';
 
 // 首次打开浮层时创建一次，后续编辑仍由工具栏的保存队列处理。
-module.exports = function mountPanel(panel, appearance, { edit, flush, onRefresh, onCheck, preview, change, svg, arc }) {
+module.exports = function mountPanel(panel, appearance, { edit, flush, onRefresh, onCheck, preview, previewFrame, change, svg, arc }) {
   function element(parent, name, className, text) {
     const item = document.createElement(name);
     if (className) item.className = className;
@@ -51,26 +51,32 @@ module.exports = function mountPanel(panel, appearance, { edit, flush, onRefresh
     return group;
   }
   const modes = choices(panel, '边框效果', appearance.modes, 'mode');
-  const hint = div(panel, 'mode-hint', '「流光」含输入和发送动效，边框仅在任务中流动。');
+  const hint = div(panel, 'mode-hint', '任务中输入框带淡底色。「流光」另含输入和发送动效。');
   hint.id = 'mode-hint';
   modes.setAttribute('aria-describedby', hint.id);
   const picker = mountPalettes(div(panel, 'cg-palettes'), appearance, { edit, flush, preview, change });
   inputs.push(picker.update);
-  const row = element(panel, 'label', 'setting');
-  element(row, 'span', '', '边框粗细');
-  const width = element(row, 'input');
-  width.type = 'range';
-  label(width, '边框粗细');
-  Object.assign(width, appearance.ranges.width);
-  const out = element(row, 'output');
-  width.oninput = () => edit({ width:width.valueAsNumber }, true);
-  width.onchange = flush;
-  inputs.push((draft, busy) => {
-    if (width.valueAsNumber !== draft.width) width.value = draft.width;
-    width.disabled = busy || draft.mode === 'off';
-    out.textContent = draft.width + ' px';
-    width.setAttribute('aria-valuetext', out.textContent);
-  });
+  for (const [field, title] of [['width', '输入框粗细'], ['frameWidth', '外圈粗细']]) {
+    const row = element(panel, 'label', 'setting');
+    element(row, 'span', '', title);
+    const width = element(row, 'input');
+    width.type = 'range';
+    label(width, title);
+    Object.assign(width, appearance.ranges.width);
+    const out = element(row, 'output');
+    if (field === 'frameWidth') {
+      width.onfocus = () => previewFrame(true);
+      width.onblur = () => previewFrame(false);
+    }
+    width.oninput = () => edit({ [field]:width.valueAsNumber }, true);
+    width.onchange = flush;
+    inputs.push((draft, busy) => {
+      if (width.valueAsNumber !== draft[field]) width.value = draft[field];
+      width.disabled = busy || draft.mode === 'off';
+      out.textContent = draft[field] + ' px';
+      width.setAttribute('aria-valuetext', out.textContent);
+    });
+  }
   inputs.push(mountSpeedCurve(div(panel, 'cg-curve'), appearance, { edit, flush }));
   const direction = div(panel, 'row');
   element(direction, 'span', '', '流动方向');

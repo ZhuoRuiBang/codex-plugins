@@ -29,7 +29,7 @@ if [[ "$mode" == --ready ]]; then
       fail '本机流光尚未完成同步。'
   fi
 fi
-scripts=(./startup.cjs ./glow.cjs ./appearance.js ./controls.cjs ./preferences.cjs ./release.cjs ./effects.cjs ./flow.js ./charge.js ./flight.js ./send.js ./toolbar.js ./panel.js ./palettes.js ./curve.js)
+scripts=(./startup.cjs ./glow.cjs ./appearance.js ./controls.cjs ./preferences.cjs ./release.cjs ./effects.cjs ./intro.js ./flow.js ./charge.js ./flight.js ./send.js ./toolbar.js ./panel.js ./palettes.js ./curve.js)
 for file in "${scripts[@]}" ./resident.zsh ./composer-glow.css ./flow.css ./charge.css ./toolbar.css ./palettes.css ./curve.css; do
   [[ -f "$file" && -O "$file" && -r "$file" && -s "$file" && ! -L "$file" ]] ||
     fail "流光文件不可用，请保留完整目录。$file"
@@ -64,7 +64,8 @@ process_running() {
 unset NODE_OPTIONS NODE_PATH ELECTRON_RUN_AS_NODE
 runtime=""
 for candidate in /Applications/{ChatGPT,Codex}.app/Contents/Resources/node \
-                 /usr/local/bin/node /opt/homebrew/bin/node "$HOME/.volta/bin/node"; do
+                 /usr/local/bin/node /opt/homebrew/bin/node \
+                 "$HOME/.local/share/mise/shims/node" "$HOME/.volta/bin/node"; do
   if [[ -x "$candidate" ]] && "$candidate" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)'; then
     runtime="$candidate"
     break
@@ -122,7 +123,7 @@ if [[ "$mode" == --prepare ]]; then
 fi
 if process_running "${clients[@]}"; then
   trap - EXIT
-  [[ "$mode" != --once ]] || fail '请先按 ⌘Q 完全退出 Codex，再从备用面板启动。'
+  [[ "$mode" != --once ]] || fail '请先按 ⌘Q 完全退出 Codex，再重试单次启动。'
   fail '已有客户端运行，取消重复打开。'
 fi
 if [[ "$mode" == --ready ]]; then

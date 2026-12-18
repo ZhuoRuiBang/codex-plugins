@@ -6,7 +6,7 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 fail() { print -ru2 -- "$1"; exit 1; }
 [[ $EUID == $UID && $UID != 0 ]] || fail '请使用当前 Mac 登录用户，无需 sudo。'
 action=${1:-}
-[[ $action == (plugin-enable|plugin-sync|plugin-cleanup|disable|status|panel-status) ]] || fail '请在 Codex 插件中心管理「输入框流光」。'
+[[ $action == (plugin-enable|plugin-sync|plugin-pause|plugin-cleanup|disable|status|panel-status) ]] || fail '请在 Codex 插件中心管理「输入框流光」。'
 # 首次加载新版工具时同步运行文件。只有用户主动恢复才撤销已有暂停。
 sync_only=0
 if [[ $action == plugin-sync ]]; then
@@ -31,10 +31,10 @@ plugin_version=''
 plist="$agents/$label.plist"
 runtime=(watch.js launch.zsh startup.cjs glow.cjs resident.zsh
          appearance.js preferences.cjs controls.cjs release.cjs
-         effects.cjs composer-glow.css flow.css flow.js charge.css charge.js flight.js send.js
+         effects.cjs intro.js composer-glow.css flow.css flow.js charge.css charge.js flight.js send.js
          toolbar.js toolbar.css panel.js palettes.js palettes.css curve.js curve.css)
 legacy="$base/启动流光.command"
-managed_files=("${legacy:t}" ready.pid 状态.txt 外观.json 自定义配色.json .plugin-paused .plugin-owner .ui-ready "${runtime[@]}")
+managed_files=("${legacy:t}" ready.pid 状态.txt .glow-reload 外观.json 外圈.json 自定义配色.json .plugin-paused .plugin-owner .ui-ready "${runtime[@]}")
 ready="$base/ready.pid"
 stateFile="$base/状态.txt"
 owned_file() { [[ -f "$1" && ! -L "$1" && -O "$1" ]]; }
@@ -95,7 +95,7 @@ plugin_state() {
     end') || fail '无法确认插件状态，已保留文件。'
 }
 
-if [[ $action == (plugin-enable|disable) ]]; then
+if [[ $action == (plugin-enable|plugin-pause|disable) ]]; then
   [[ "$src" == "$plugin_cache"/<->.<->.<->/资源 && "$src" == "${src:A}" ]] ||
     fail '请从已安装的流光插件管理辅助程序。'
   plugin_version=${src:h:t}
@@ -193,11 +193,15 @@ stop_watcher() {
   done
   return 1
 }
+if [[ $action == plugin-pause ]]; then
+  (( installed && bound )) || fail '未找到由当前插件管理的流光，已取消暂停。'
+  action=disable
+fi
 if [[ $action == disable && $bound == 1 ]]; then
   if [[ ! -f "$paused" ]]; then
     print -r -- "$plugin_id" > "$paused"
   fi
-  print '下次启动起暂停流光，仅保留卸载检查。重新启用可恢复原配色。'
+  print '下次启动起暂停自动加载流光，已保留原配色。'
   exit 0
 elif [[ $action == plugin-cleanup ]]; then
   # 只有被本插件接管的辅助程序才可自动清理。持有安装锁，再核对一次。

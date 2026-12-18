@@ -1,7 +1,7 @@
 {
   "name": "composer-glow",
-  "version": "1.4.10",
-  "description": "在 macOS 版 Codex 中调整输入框流光，使用本机辅助程序显示动态边框和右上角设置浮层。",
+  "version": "1.5.0",
+  "description": "通过本机辅助程序为 macOS 版 Codex 添加启动动画、窗口呼吸光和输入框流光。",
   "keywords": [
     "Codex",
     "流光",
@@ -13,8 +13,8 @@
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "输入框流光",
-    "shortDescription": "为 macOS 版 Codex 添加可调色的流光边框",
-    "longDescription": "首次加载时会在 Mac 上安装并启动流光辅助程序，添加登录项。从官方图标启动时，窗口可能重开一次。跟随官方稳定版时，流光会在正常退出 Codex 后检查并预下载新版，下次启动时优先加载。点击分享左侧的圆环或在对话里调整外观，改动会自动保存。在插件中心卸载后，流光和圆环会消失，同时清理辅助程序、登录项、流光设置和运行记录。",
+    "shortDescription": "启动粒子、窗口呼吸光和输入框流光共用一组配色",
+    "longDescription": "首次加载时会在 Mac 上安装并启动流光辅助程序，添加登录项。从官方图标启动时，窗口可能重开一次。跟随官方稳定版时，流光会在正常退出 Codex 后检查并预下载新版，下次启动时优先加载。点击右上角圆环或在对话里调整配色、输入框和窗口外圈的粗细，改动会自动保存。在插件中心卸载后，流光和圆环会消失，同时清理辅助程序、登录项、流光设置和运行记录。",
     "category": "Productivity",
     "capabilities": [
       "Read",

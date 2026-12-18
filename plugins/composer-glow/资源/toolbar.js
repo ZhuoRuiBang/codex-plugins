@@ -1,7 +1,7 @@
 'use strict';
 
 // 在应用主文档的独立环境里运行。按钮、浮层和动效随会话一并清理。
-module.exports = function mountToolbar(appearance, css, replacing) {
+module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
   if (window !== window.top || !location.href.startsWith('app://-/')) return null;
   const tag = 'data-composer-glow-tool';
   const previous = document.querySelector('[' + tag + ']');
@@ -101,7 +101,7 @@ module.exports = function mountToolbar(appearance, css, replacing) {
       const key = '--cg-' + name;
       return key + ':' + (vars[key] || 'initial') + ' !important;';
     });
-    preview.replaceSync('[data-composer-surface-variant]{' + rules.join('') + '}');
+    preview.replaceSync('[data-composer-surface-variant],.cg-window-frame{' + rules.join('') + '}');
     if (!document.adoptedStyleSheets.includes(preview))
       document.adoptedStyleSheets = [...document.adoptedStyleSheets, preview];
     sending.refresh();
@@ -111,6 +111,13 @@ module.exports = function mountToolbar(appearance, css, replacing) {
   const edited = new Set();
   let busy = false, deliver = null, pending = null, stopped = false;
   let mounted = false, refreshQueued = false, saveTimer = 0, noteTimer = 0;
+  let flightSamples = 0, flightUntil = 0, readQueued = false;
+  const flightReports = [];
+  function flushFlightReport() {
+    if (!stopped && mounted && deliver && !pending && !saveTimer && flightReports.length) {
+      submit({ kind:'flightStats', stats:flightReports.shift() });
+    }
+  }
   const isOpen = () => panel.matches(':popover-open');
   const differs = value => appearance.differs(draft, value);
   // 复用现有消息通道。等浮层和一次性动效空闲，不等任务结束，也不要求清空草稿。
@@ -206,13 +213,14 @@ module.exports = function mountToolbar(appearance, css, replacing) {
       }
     }
     render(message);
+    flushFlightReport();
   }
   function submit(event) {
     const send = deliver;
     pending = event;
     deliver = null;
     busy = event.kind === 'read' || event.kind === 'palette';
-    render();
+    if (event.kind !== 'flightStats') render();
     send(event);
   }
   function next(reply, mountPanel, extraCss) {
@@ -223,23 +231,28 @@ module.exports = function mountToolbar(appearance, css, replacing) {
       deliver = resolve;
       busy = false;
       if (!mounted) {
+        flightSamples = reply.flightSamples || 0;
+        flightUntil = reply.flightUntil || 0;
         setSpeed(reply.speed);
         // 初始化与收到第一次回复之间，其他窗口也可能切换模式。
         sending.refresh();
         // 连接端明确开始接收操作后才挂载，避免初始化中途卸载留下孤立的按钮。
         window.addEventListener('resize', schedule);
+        window.addEventListener('focus', schedule);
         document.addEventListener('visibilitychange', visibility);
         schedule();
         offerUpgrade();
         return;
       }
       trigger.disabled = false;
+      if (shown !== lastShown) queueMicrotask(reportVisibility);
       if (mountPanel && !controls) {
         try {
           panel.replaceChildren();
           style.replaceSync(css + '\n' + extraCss);
           controls = mountPanel(panel, appearance, {
-            edit, flush, onRefresh, onCheck, preview:previewPair, change:changePalette, svg, arc
+            edit, flush, onRefresh, onCheck, preview:previewPair, change:changePalette, svg, arc,
+            previewFrame: active => flow.frame.toggleAttribute('data-cg-preview-width', active)
           });
         } catch {
           // 设置加载失败只影响浮层。保留动效和消息通道，允许再次打开时重试。
@@ -284,7 +297,15 @@ module.exports = function mountToolbar(appearance, css, replacing) {
         saved = appearance.validate(reply.settings);
         draft = saved;
       } else if (reply?.error && controls) controls.alert.textContent = reply.error;
-      pump(message);
+      // 单纯回收计时不刷新动效样式。往返期间如有设置操作，仍按原顺序处理。
+      if (readQueued) {
+        readQueued = false;
+        if (isOpen() && !saveTimer && !edited.size && !differs(saved))
+          return submit({ kind:'read', init:!controls });
+      }
+      if (last?.kind === 'flightStats' && !edited.size && !refreshQueued && !paletteRequest && !versionRequest)
+        flushFlightReport();
+      else pump(message);
       offerUpgrade();
     });
   }
@@ -298,6 +319,7 @@ module.exports = function mountToolbar(appearance, css, replacing) {
     panel.style.maxHeight = Math.max(60, window.innerHeight - top - 12) + 'px';
   }
   function closePanel() {
+    flow.frame.removeAttribute('data-cg-preview-width');
     if (controls) {
       controls.alert.textContent = '';
       controls.clearResult();
@@ -311,7 +333,10 @@ module.exports = function mountToolbar(appearance, css, replacing) {
     else {
       place();
       trigger.setAttribute('aria-expanded', 'true');
-      if (deliver && !pending && !saveTimer && !differs(saved)) {
+      if (pending?.kind === 'flightStats' || pending?.kind === 'visibility') {
+        readQueued = true;
+        if (!controls) panel.textContent = '正在读取设置…';
+      } else if (deliver && !pending && !saveTimer && !differs(saved)) {
         if (!controls) panel.textContent = '正在读取设置…';
         submit({ kind:'read', init:!controls });
       }
@@ -333,9 +358,42 @@ module.exports = function mountToolbar(appearance, css, replacing) {
   const headerSelector = '[data-app-shell-titlebar],[data-app-shell-main-titlebar]';
   const shareSelector = '[data-chat-share-button],button.conversation-header-control:is([aria-label="分享"],[aria-label="共享"],[aria-label="Share" i],[aria-label="Share chat" i],[aria-label="Share conversation" i],[aria-label="分享聊天"],[aria-label="分享对话"])';
   const usageSelector = 'button.conversation-header-control:is([aria-label="查看聊天用量"],[aria-label="View chat usage" i])';
-  const groupSelector = '[data-app-shell-header-slot="end"] .inline-flex.gap-toolbar-action,' +
-    '[data-app-shell-main-titlebar] > .ms-auto.flex.items-center.gap-toolbar-action';
-  let tick = 0;
+  const groupSelector = '[data-app-shell-header-slot="end"] [data-app-shell-control-edge] > .inline-flex,' +
+    '[data-app-shell-header-slot="end"] .inline-flex.gap-toolbar-action,' +
+    '[data-app-shell-main-titlebar] > .ms-auto.flex.items-center,' +
+    '[data-app-shell-floating-page-actions][data-app-shell-focus-area="main"]';
+  let tick = 0, retry = 0, backoff = 150, retries = 0;
+  let lastShown = false, shown = false;
+  // 沿用设置通道，在一次操作结束后补发最新状态，不覆盖正在保存的草稿。
+  function reportVisibility() {
+    if (!mounted || stopped || !deliver || pending || shown === lastShown) return;
+    lastShown = shown;
+    submit({ kind:'visibility', shown });
+  }
+  function checkEntry() {
+    shown = host.isConnected && visible(host) && visible(trigger);
+    if (shown) {
+      clearTimeout(retry);
+      retry = 0;
+      backoff = 150;
+      retries = 0;
+    } else if (!retry && retries < 14) {
+      // 标题栏可能只变了布局，或在另一个容器中出现。入口可见后立即停止重查。
+      retry = setTimeout(() => {
+        retry = 0;
+        retries++;
+        backoff = Math.min(backoff * 2, 3000);
+        schedule();
+      }, backoff);
+    }
+    if (mounted) return reportVisibility();
+    if (!shown || !deliver) return;
+    mounted = true;
+    lastShown = true;
+    const send = deliver;
+    deliver = null;
+    send({ kind:'mounted' });
+  }
   function schedule() {
     if (!stopped && !document.hidden && !tick) tick = requestAnimationFrame(align);
   }
@@ -351,21 +409,24 @@ module.exports = function mountToolbar(appearance, css, replacing) {
   let watched;
   function visibility() {
     // 隐藏期间保留设置和消息通道，只暂停标题栏定位。返回时重新找当前页的入口。
-    if (!document.hidden) return schedule();
+    if (!document.hidden) { retries = 0; return schedule(); }
+    clearTimeout(retry);
+    retry = 0;
     cancelAnimationFrame(tick);
     tick = 0;
     observer.disconnect();
     resize.disconnect();
     watched = undefined;
   }
-  function visible(item) {
+  function visible(item, allowEmpty = false) {
     if (item.closest('[inert],[hidden],[aria-hidden="true"]')) return false;
     const rect = item.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < 84 &&
+    return (rect.width > 0 || allowEmpty) && rect.height > 0 && rect.bottom > 0 && rect.top < 84 &&
+      (rect.left < window.innerWidth || (allowEmpty && rect.left === window.innerWidth)) && rect.right > 0 &&
       getComputedStyle(item).visibility !== 'hidden';
   }
   function find(selector) {
-    return Array.from(document.querySelectorAll(selector)).find(visible);
+    return Array.from(document.querySelectorAll(selector)).find(item => visible(item));
   }
   function monitor(header = null) {
     if (header === watched) return;
@@ -377,7 +438,7 @@ module.exports = function mountToolbar(appearance, css, replacing) {
       return;
     }
     observer.observe(header, { childList:true, subtree:true, attributes:true,
-      attributeFilter:['aria-hidden','inert','hidden','aria-label'] });
+      attributeFilter:['aria-hidden','inert','hidden','aria-label','class'] });
     resize.observe(header);
     resize.observe(trigger);
     for (let parent = header.parentElement; parent; parent = parent.parentElement)
@@ -387,11 +448,19 @@ module.exports = function mountToolbar(appearance, css, replacing) {
     tick = 0;
     if (stopped || document.hidden) return;
     const anchor = find(shareSelector) || find(usageSelector);
-    const group = anchor ? null : find(groupSelector);
-    const target = anchor || group;
+    // 对话页可能隐藏分享、用量和整组操作。优先沿用原按钮位置，空行也能放入圆环。
+    const group = anchor ? null : Array.from(document.querySelectorAll(groupSelector))
+      .find(item => visible(item, true) && getComputedStyle(item).display.includes('flex'));
+    const main = anchor || group ? null : find('[data-app-shell-main-titlebar]');
+    const target = anchor || group || main;
     const header = target?.closest('[data-app-shell-titlebar]') || target?.closest(headerSelector);
-    monitor(header || target?.parentElement || find(headerSelector));
-    let row = group, before = group && Array.from(group.children).find(node => node !== host);
+    const bar = header || target?.parentElement || find(headerSelector);
+    // 主窗口只挂一圈。标题栏换页或暂时收起时保留它，避免随对话重建。
+    if (!flow.frame.isConnected && document.body && (bar || document.querySelector('[data-app-shell-frame]')))
+      document.body.append(flow.frame);
+    monitor(bar);
+    let row = group || main;
+    let before = group ? Array.from(group.children).find(node => node !== host) ?? null : null;
     if (anchor) {
       let child = anchor;
       for (let i = 0; child.parentElement && i < 6; i++) {
@@ -409,30 +478,29 @@ module.exports = function mountToolbar(appearance, css, replacing) {
       }
       if (!row) { row = anchor.parentElement; before = anchor; }
     }
-    if (!row || !before) {
+    if (!row) {
       if (host.parentNode) { closePanel(); host.remove(); }
-      return;
+      return checkEntry();
     }
+    host.style.marginInlineStart = main ? 'auto' : '';
     if (host.parentElement !== row || host.nextElementSibling !== before) {
       if (isOpen()) panel.hidePopover();
       closePanel();
       row.insertBefore(host, before);
     }
     if (isOpen()) place();
-    if (!mounted && deliver && host.isConnected && visible(host) && visible(trigger)) {
-      mounted = true;
-      const send = deliver;
-      deliver = null;
-      send({ kind:'mounted' });
-    }
+    checkEntry();
   }
   function dispose() {
     if (stopped) return;
     stopped = true;
+    intro?.abort();
     sending.dispose();
     flow.dispose();
     observer.disconnect();
     resize.disconnect();
+    clearTimeout(retry);
+    window.removeEventListener('focus', schedule);
     window.removeEventListener('resize', schedule);
     document.removeEventListener('visibilitychange', visibility);
     cancelAnimationFrame(tick);
@@ -452,6 +520,14 @@ module.exports = function mountToolbar(appearance, css, replacing) {
   try {
     sending = watchGlowSend(appearance, flow, document, {
       idle:offerUpgrade,
+      beginProbe(start) {
+        if (!flightSamples || Date.now() >= flightUntil) return;
+        flightSamples--;
+        return { start, stats:{}, report(stats) {
+          flightReports.push(stats);
+          flushFlightReport();
+        } };
+      },
       renderer(mode) {
         trigger.title = mode === 'worker' ? '流光管理 · 上次发送使用独立线程' : '流光管理 · 上次发送使用兼容模式';
       },
@@ -460,5 +536,15 @@ module.exports = function mountToolbar(appearance, css, replacing) {
       }
     });
   } catch (error) { flow.dispose(); throw error; }
-  return { next, setSpeed, refreshMotion:sending.refresh, requestUpgrade, versionResult, replace, dispose };
+  let intro;
+  // 启动页的结构可能随客户端版本变化。动效不可用时保留原图标和输入框功能。
+  try {
+    intro = startIntro?.({ ...appearance.defaults, onImpact:flow.showIntroBreath });
+  } catch {}
+  function refreshMotion() {
+    intro?.abort();
+    flow.stopIntroBreath();
+    sending.refresh();
+  }
+  return { next, setSpeed, refreshMotion, requestUpgrade, versionResult, replace, dispose };
 };
