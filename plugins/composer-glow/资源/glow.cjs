@@ -119,7 +119,7 @@ function observeInstallation(onChange, onRemoved, onUpdate, client, onReload) {
     watcher = fs.watch(base, { persistent: false }, (_, filename) => {
       if (stopped) return;
       if (!filename || filename === '.ui-ready' || filename === '.plugin-paused') checkUpdate = true;
-      else if (filename !== '.glow-reload' && filename !== '外观.json' && filename !== '外圈.json' && filename !== '.owner') return;
+      else if (!['.glow-reload', '外观.json', '外圈.json', '发射.json', '.owner'].includes(filename)) return;
       clearTimeout(timeout);
       timeout = setTimeout(load, 80);
     });
@@ -271,18 +271,17 @@ function runSession(name) {
   }
   function setAppearance(settings, source) {
     if (closed || removed) return;
-    // 只在保存的速度发生变化时通知其他窗口，不为曲线重写整张样式表。
-    if (!appearance.sameSpeed(settings.speed, current.speed)) {
-      for (const [sid, { controller }] of sessions) {
-        if (sid === source || !controller) continue;
-        void request('Runtime.callFunctionOn', {
-          objectId:controller, functionDeclaration:'function (speed) { this.setSpeed(speed); }',
-          arguments:[{ value:settings.speed }], silent:true
-        }, sid).catch(() => {});
-      }
-    }
+    if (!appearance.differs(settings, current)) return;
+    // 同步其他窗口已打开的面板。仅速度变化时无需重写样式表。
     const changed = appearance.differs(settings, { ...current, speed:settings.speed });
     current = settings;
+    for (const [sid, { controller }] of sessions) {
+      if (sid === source || !controller) continue;
+      void request('Runtime.callFunctionOn', {
+        objectId:controller, functionDeclaration:'function (settings) { this.syncAppearance(settings); }',
+        arguments:[{ value:settings }], silent:true
+      }, sid).catch(() => {});
+    }
     if (!changed) return;
     for (const sid of sessions.keys()) if (sid !== source) void apply(sid);
     // 发起调整的窗口写入正式样式后再撤掉预览，防止短暂跳回旧色。

@@ -11,15 +11,15 @@
   ::selection { background:#26765e; color:white }
   body { margin:0; display:grid; min-height:100svh; place-items:center }
   main { width:min(700px,100% - 32px); padding:18px 0 }
-  header, footer, .actions, .rates { display:flex; align-items:center; gap:6px }
-  header { justify-content:space-between; border-bottom:1px solid #303434; padding-bottom:16px }
-  h1 { font-size:20px; font-weight:600; margin:0 }
+  header, footer, .actions, header [role=group] { display:flex; align-items:center; gap:6px }
+  header { flex-wrap:wrap; gap:12px; border-bottom:1px solid #303434; padding-bottom:16px }
+  h1 { font-size:20px; font-weight:600; margin:0 auto 0 0 }
   button, label { color:#d6dfdd; font:inherit; cursor:pointer; white-space:nowrap }
   button { background:none; border:0; padding:7px 12px; border-radius:9px }
   button:hover:enabled, button[aria-pressed=true] { background:#333838; color:white }
   button:disabled { cursor:default; opacity:.55 }
   :focus-visible { outline:2px solid #85f5ce; outline-offset:3px }
-  .rates { padding:3px; gap:0; border-radius:12px; background:#1c1f20; font-variant-numeric:tabular-nums }
+  header [role=group] { padding:3px; gap:0; border-radius:12px; background:#1c1f20; font-variant-numeric:tabular-nums }
   .track { height:clamp(194px,100svh - 340px,310px); display:grid; align-content:center; justify-items:end;
     padding-bottom:clamp(48px,11svh,76px); box-sizing:border-box }
   .bubble { margin:0; padding:7px 15px; background:#292c2d; border-radius:18px; font-size:15px; line-height:1.4; overflow-wrap:anywhere;
@@ -43,9 +43,11 @@
   .quiet { display:none }
   @media (prefers-reduced-motion:reduce), (forced-colors:active), not (update:fast) {
     .quiet { display:block; color:#d6dfdd }
-    .rates, label { display:none }
+    header [role=group], label { display:none }
   }
   @media (max-width:540px) {
+    h1 { width:100% }
+    header { justify-content:space-between }
     button { padding:9px }
     small { width:100% }
     .bubble { max-width:85% }
@@ -54,6 +56,7 @@
 <main>
   <header>
     <h1>发送预览</h1>
+    <div class="effects" role="group" aria-label="发射效果"></div>
     <div class="rates" role="group" aria-label="播放速度">
       <button aria-pressed="true">0.7×</button>
       <button aria-pressed="false">0.5× 慢放</button>
@@ -85,6 +88,7 @@
 <script src="appearance.js"></script>
 <script src="flow.js"></script>
 <script src="charge.js"></script>
+<script src="beam.js"></script>
 <script src="flight.js"></script>
 <script src="send.js"></script>
 <script>
@@ -95,6 +99,17 @@
   const style = root.style;
   const mint = { ...GlowAppearance.defaults, first:'#76de58', second:'#1ed4bb', speed:450, width:2 };
   for (const [key,value] of Object.entries(GlowAppearance.variables(mint))) style.setProperty(key,value);
+  const effects = get('.effects');
+  for (const [name,value] of GlowAppearance.sendEffects) {
+    const choice = document.createElement('button');
+    choice.textContent = name;
+    choice.ariaPressed = String(value === mint.sendEffect);
+    choice.onclick = () => {
+      for (const item of effects.children) item.ariaPressed = String(item === choice);
+      style.setProperty('--cg-send-effect',value);
+    };
+    effects.append(choice);
+  }
   const flow = watchGlowFlow(GlowAppearance, end);
   root.append(flow.frame);
   flow.setSpeed(mint.speed);

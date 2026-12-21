@@ -67,17 +67,26 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
 
   let upgradeRequested = false;
   function setSpeed(speed) {
-    saved = { ...saved, speed };
-    // 其他窗口或对话刚改过速度。优先保留本窗口正在拖动、等待保存的点。
-    if (edited.has('speed') || pending?.fields?.includes('speed')) return;
-    draft = { ...draft, speed };
-    flow.setSpeed(speed);
+    syncAppearance({ ...saved, speed });
+  }
+  function syncAppearance(settings) {
+    if (stopped) return;
+    // 其他窗口或对话改了设置。只保留本窗口正在编辑、等待保存的字段。
+    saved = appearance.validate(settings);
+    const merged = { ...saved };
+    for (const key of pending?.fields || []) merged[key] = draft[key];
+    for (const key of edited) merged[key] = draft[key];
+    const restyle = appearance.differs(draft, { ...merged, speed:draft.speed });
+    draft = merged;
+    if (restyle && preview && document.adoptedStyleSheets.includes(preview)) showDraft();
+    else flow.setSpeed(draft.speed);
     if (mounted) render();
   }
   let pair = null, paletteRequest = null;
   function previewPair(colors) {
     if (stopped) return;
     pair = colors;
+    controls.setEffectColors(pair || draft);
     if (pair || differs(saved) || pending?.kind === 'save') showDraft();
     else clearPreview();
   }
@@ -157,6 +166,7 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
     if (!controls) return;
     const { renderInputs, reset, refresh, note } = controls;
     renderInputs(draft, busy);
+    controls.setEffectColors(pair || draft);
     reset.disabled = busy || !!paletteRequest || !differs(appearance.defaults);
     refresh.disabled = busy || refreshQueued || pending?.kind === 'status';
     clearTimeout(noteTimer);
@@ -251,8 +261,7 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
           panel.replaceChildren();
           style.replaceSync(css + '\n' + extraCss);
           controls = mountPanel(panel, appearance, {
-            edit, flush, onRefresh, onCheck, preview:previewPair, change:changePalette, svg, arc,
-            previewFrame: active => flow.frame.toggleAttribute('data-cg-preview-width', active)
+            edit, flush, onRefresh, onCheck, preview:previewPair, change:changePalette, svg, arc
           });
         } catch {
           // 设置加载失败只影响浮层。保留动效和消息通道，允许再次打开时重试。
@@ -316,10 +325,9 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
     const left = Math.max(10, Math.min(rect.right - width + 4, window.innerWidth - width - 10));
     panel.style.left = Math.round(left) + 'px';
     panel.style.top = Math.round(top) + 'px';
-    panel.style.maxHeight = Math.max(60, window.innerHeight - top - 12) + 'px';
+    panel.style.setProperty('--panel-space', Math.max(60, window.innerHeight - top - 12) + 'px');
   }
   function closePanel() {
-    flow.frame.removeAttribute('data-cg-preview-width');
     if (controls) {
       controls.alert.textContent = '';
       controls.clearResult();
@@ -546,5 +554,5 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
     flow.stopIntroBreath();
     sending.refresh();
   }
-  return { next, setSpeed, refreshMotion, requestUpgrade, versionResult, replace, dispose };
+  return { next, setSpeed, syncAppearance, refreshMotion, requestUpgrade, versionResult, replace, dispose };
 };

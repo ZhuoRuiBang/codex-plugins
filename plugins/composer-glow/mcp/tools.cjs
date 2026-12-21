@@ -1,6 +1,6 @@
 'use strict';
 
-const { defaults, palettes, ranges, modes, validate } = require('../资源/appearance.js');
+const { defaults, palettes, ranges, modes, sendEffects, validate } = require('../资源/appearance.js');
 const controls = require('../资源/controls.cjs');
 const { helperVersion } = require('../资源/release.cjs');
 const { version } = require('../plugin.json');
@@ -26,9 +26,11 @@ const options = {
     ]
   },
   width: rangeSchema(ranges.width, '输入框描边粗细，单位 px。'),
-  frameWidth: rangeSchema(ranges.width, '窗口外圈粗细，单位 px。控制启动和任务运行时的呼吸光，以及静态描边。'),
+  frameWidth: rangeSchema(ranges.frameWidth, '窗口外圈粗细，单位 px。可选 1、1.5 或 2，默认 1。'),
   reverse: { type:'boolean', description:'输入框流光方向，逆时针为 true，顺时针为 false。' },
-  mode: { type:'string', enum:modes.map(([, value]) => value), description:'animated 启用输入、删除和发送动效。首批启动粒子触边后，空闲窗口的外圈呼吸一次，整圈亮起再淡出，共 1.8 秒。任务中外圈持续呼吸、输入框流光，所有任务完成或停止后外圈直接淡出。static 保留静态彩边。两种模式在任务中都给输入框加淡底色。off 隐藏彩边和底色。静态、隐藏和系统「减少动态效果」都会停用流光动效。' },
+  sendEffect: { type:'string', enum:sendEffects.map(([, value]) => value),
+    description:'发送消息时的发射效果。energy 为能量弹（默认），beam 为经典光束。仅在流光模式下播放。' },
+  mode: { type:'string', enum:modes.map(([, value]) => value), description:'animated 启用输入、删除和发送动效。首批启动粒子触边后，空闲窗口的外圈呼吸一次，共 1.8 秒。空闲时外圈保留静态渐变边框和淡淡的内侧光晕。任务中描边和光晕同步呼吸、输入框流光，所有任务完成或停止后两圈恢复静止。static 保留静态彩边。两种模式在任务中都给输入框加淡底色。off 隐藏彩边和底色。静态、隐藏和系统「减少动态效果」都会停用流光动效。' },
   reset: { type:'boolean', enum:[true], description:'单独使用，恢复全部默认外观。' }
 };
 const schema = properties => ({ type:'object', properties, additionalProperties:false });
@@ -36,7 +38,7 @@ const changes = { readOnlyHint:false, destructiveHint:false, idempotentHint:true
 const tools = [
   {
     name:'glow_status', title:'查看流光状态',
-    description:'查看输入框流光是否已加载、当前配色和自动加载设置。',
+    description:'查看输入框流光是否已加载、当前配色、发射效果和自动加载设置。',
     inputSchema:schema({}), annotations:{ readOnlyHint:true, openWorldHint:false }
   },
   {

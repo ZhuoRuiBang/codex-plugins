@@ -1,3 +1,10 @@
+/* 任务结束时停在当前相位，把呼吸峰值平滑收回到空闲亮度。 */
+@property --cg-frame-peak {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+
 @media screen and (forced-colors: none) {
   /* 追加时按钮会从引导或排队切成加载中，再变回停止。沿用原动画。 */
   [data-composer-surface-variant]:not(
@@ -22,29 +29,19 @@
     }
   }
   @media (prefers-reduced-motion: no-preference) and (update: fast) {
-    /* 运行时整圈呼吸，最后一个任务结束后停在当前亮度并淡出。 */
     :root:not([data-reduced-motion="true"]) .cg-window-frame {
+      --cg-frame-idle: .30;
+      --cg-frame-peak: var(--cg-frame-idle);
+      transition: --cg-frame-peak var(--cg-frame-fade, 720ms) ease-out;
       animation: var(--cg-still, cg-window-breathe 4.2s ease-in-out infinite paused);
-      /* 外圈尚未亮起时，调整粗细可临时显示静止的亮边。 */
-      &[data-cg-preview-width]:not([data-cg-running], [data-cg-intro]) {
-        animation: none;
-        --cg-frame-opacity: .6;
-        --cg-frame-fade: 80ms;
-      }
       &[data-cg-running] {
         animation-play-state: running;
-        --cg-frame-opacity: 1;
+        --cg-frame-peak: .68;
         --cg-frame-fade: 280ms;
-        /* 启动途中接到任务时，首轮呼吸落在下一轮的起始亮度。 */
-        --cg-intro-end: .12;
       }
-      /* 描边和内侧光晕同步亮起，空闲时完全淡出。 */
+      /* 描边和光晕共用外圈亮度，启动呼吸结束后一起回到空闲亮度。 */
       &[data-cg-intro] {
-        animation: none;
-        &::before, &::after {
-          transition: none;
-          animation: var(--cg-still, cg-window-intro 1.8s ease-in-out both);
-        }
+        animation: var(--cg-still, cg-window-intro 1.8s ease-in-out both);
       }
       @container not style(--cg-still: none) {
         &::before {
@@ -55,10 +52,7 @@
           box-shadow: inset 0 0 calc(10px + 2 * var(--cg-edge)) var(--cg-edge)
             color-mix(in srgb, var(--cg-beam) 50%, transparent);
         }
-        &::before, &::after {
-          opacity: var(--cg-frame-opacity, 0);
-          transition: opacity var(--cg-frame-fade, 720ms) ease-out;
-        }
+        &::after { opacity: 1 }
       }
     }
     /* 静态底色仍由 ::after 绘制。输入框的第二束光绕中心旋转半圈。 */
@@ -137,14 +131,13 @@
 .cg-message-pass, .cg-flight { display: var(--cg-still, block) }
 
 @keyframes cg-window-intro {
-  0% { opacity: 0 }
+  0%, 100% { opacity: var(--cg-frame-idle) }
   40% { opacity: .68 }
-  100% { opacity: var(--cg-intro-end, 0) }
 }
 
 @keyframes cg-window-breathe {
-  0%, 100% { opacity: .12 }
-  40% { opacity: .68 }
+  0%, 100% { opacity: var(--cg-frame-idle) }
+  40% { opacity: var(--cg-frame-peak) }
 }
 
 /* 输入框循环的时钟，绕边轨迹由 flow.js 按尺寸生成。 */

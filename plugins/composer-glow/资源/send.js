@@ -121,7 +121,7 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
     return addedNodes.length + removedNodes.length === 1 &&
       (addedNodes[0] || removedNodes[0]).matches?.('.cg-charge,.cg-flight,.cg-message-pass,.cg-orbit');
   }
-  const changes = new MutationObserver(records => {
+  function handleChanges(records) {
     // 宿主单独移除仍在使用的蓄力层时，由下一帧重新挂载。
     if (records.every(decoration) && !(charge && records.some(r => r.removedNodes[0]?.matches?.('.cg-charge')))) return;
     // 富文本编辑器可自行处理粘贴，只变更编辑区节点，不派发 input。
@@ -130,7 +130,8 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
       if (pasteUntil && performance.now() < pasteUntil) edit = 'paste';
     }
     refresh();
-  });
+  }
+  const changes = new MutationObserver(handleChanges);
   function sync() {
     frame = 0;
     if (!surface.isConnected || !surface.contains(editor)) return detach();
@@ -199,15 +200,19 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
     deferred = 0;
   }
 
-  // 读取输入框实际生效的颜色，包括浮层未保存的试色。
+  // 每次提交只读一次，切换发射效果或试色不改变已在飞行的轨迹。
   function palette(box) {
     const style = getComputedStyle(box);
     const variable = name => style.getPropertyValue('--cg-' + name).trim();
-    const color = (key, fallback) => /^#[0-9a-f]{6}$/i.test(variable(key)) ? variable(key) : fallback;
+    const color = (key, fallback) => {
+      const value = variable(key);
+      return /^#[0-9a-f]{6}$/i.test(value) ? value : fallback;
+    };
     let first = color('ice', appearance.defaults.first), second = color('lilac', appearance.defaults.second);
     if (variable('flip') === 'scaleX(-1)') [first, second] = [second, first];
     const width = parseFloat(variable('width')) || appearance.defaults.width;
-    return { first, second, width, beam:color('beam', first), center:color('center', '#ffffff') };
+    const sendEffect = variable('send-effect') === 'beam' ? 'beam' : appearance.defaults.sendEffect;
+    return { first, second, width, sendEffect, beam:color('beam', first), center:color('center', '#ffffff') };
   }
   function launch(box, source, getBubble, colors, flight, home, probe) {
     let held = box.hasAttribute('data-cg-launch'), border;
@@ -284,7 +289,10 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
   function submit(sender) {
     if (!sender || sender.disabled || sender.ariaDisabled === 'true' || sender.ariaBusy === 'true' ||
         sender.closest(inactive) || composition || !enabled()) return;
-    const power = measure(editor);
+    // 提交可能早于本轮变更通知。先处理未投递的记录，未变的富文本直接复用蓄力字数。
+    const records = changes.takeRecords();
+    if (records.length) handleChanges(records);
+    const power = countDirty || 'value' in editor ? measure(editor) : count;
     if (power) waitForBubble(sender, power, snapshot(sender));
   }
   function waitForBubble(sender, power, { existing, home, queue, page, source }) {
@@ -294,11 +302,11 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
     let probe;
     painters.warm();
     const field = editor, colors = palette(surface);
-    // 回车和点击可能对应同一次提交。替换未确认的等待，已发射的能量弹继续飞向各自的气泡。
+    // 回车和点击可能对应同一次提交。只替换未确认的等待，已发射的动效继续播放。
     pending?.finish();
     armed = null;
     let box = surface, tick, target, clip, settleUntil, sample, intake, preparing;
-    let allowPrime = !home;
+    let allowPrime = !home && colors.sendEffect === 'energy';
     let draftCleared = false, changed = false, navigated = false;
     // 首页提交后，地址、气泡和对话输入框的挂载顺序不固定。只允许首条消息跨一次页面。
     function samePage() {
@@ -321,10 +329,13 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
         draftCleared = true;
         if (!queue) flow.beginTask();
         if (home) probe = feedback.beginProbe?.(submitted);
-        // 这次发送接管旧光点，下一条草稿独立蓄力。未清稿的回车不影响当前输入。
+        // 能量弹吸入旧光点，经典光束直接起飞。未清稿的回车不影响当前输入。
         if (editor === field) {
-          intake = charge;
-          armed = charge = button = null;
+          if (colors.sendEffect === 'beam') dropCharge();
+          else {
+            intake = charge;
+            armed = charge = button = null;
+          }
         }
         // 气泡可能先于清稿出现。textarea.value 的变化不会触发节点观察器。
         schedule();
@@ -357,7 +368,7 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
       const rect = target.getBoundingClientRect();
       if (rect.width && rect.height) return rect;
     }
-    // 每次发送独立缓存。能量弹、命中粒子和绕边在同一帧共用一次布局读取。
+    // 每次发送独立缓存。飞行动效、命中粒子和绕边在同一帧共用一次布局读取。
     function getBubble(now) {
       if (!samePage()) return;
       if (now == null || now === sample.time) return sample;
@@ -422,7 +433,7 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
         current.querySelector('[data-composer-body][data-composer-layout]') || current;
       const origin = home ? launchPoint(current) : originAt(now);
       if (!origin) return retryLayout();
-      // 先确认底边进入可见区域，后续自动滚动由能量弹跟随。
+      // 先确认底边进入可见区域，后续自动滚动由飞行动效跟随。
       const bounds = clip?.getBoundingClientRect();
       const top = bounds ? bounds.bottom + 1 : body.getBoundingClientRect().top;
       const limit = Math.min(origin.top - 12, top > 0 ? top : innerHeight);
@@ -478,7 +489,7 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
       refresh();
       if (!launching) feedback.idle?.();
     }
-    // 空闲时的首发等能量弹抵达再开始流动，已在运行的边框始终保持原进度。
+    // 空闲时的首发等命中后再开始流动，已在运行的边框始终保持原进度。
     if (queue) box.setAttribute('data-cg-follow-up', '');
     else if (!flow.taskButton(box)) box.setAttribute('data-cg-launch', '');
     // 同一帧可能经过清稿、插入、替换和滚动。合并后只读一次布局。

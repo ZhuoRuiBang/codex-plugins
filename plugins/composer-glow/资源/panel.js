@@ -1,7 +1,7 @@
 'use strict';
 
 // 首次打开浮层时创建一次，后续编辑仍由工具栏的保存队列处理。
-module.exports = function mountPanel(panel, appearance, { edit, flush, onRefresh, onCheck, preview, previewFrame, change, svg, arc }) {
+module.exports = function mountPanel(panel, appearance, { edit, flush, onRefresh, onCheck, preview, change, svg, arc }) {
   function element(parent, name, className, text) {
     const item = document.createElement(name);
     if (className) item.className = className;
@@ -35,52 +35,82 @@ module.exports = function mountPanel(panel, appearance, { edit, flush, onRefresh
   label(dismiss, '关闭流光管理');
   const alert = div(panel, 'alert');
   alert.setAttribute('role', 'alert');
+  const body = div(panel, 'panel-body');
   const inputs = [];
   const pressed = (b, on) => b.setAttribute('aria-pressed', String(on));
+  // 缩略图只用当前双色，悬停时由 CSS 演示一次，不触发消息发送或飞行动画线程。
+  function effectSample(button, effect) {
+    const sample = svg(button, 'svg', { ...icon, width:26, height:26, viewBox:'0 0 26 26', class:effect });
+    button.prepend(sample);
+    const art = svg(sample, 'g', { 'stroke-linecap':'round', 'stroke-linejoin':'round' });
+    const a = 'var(--sample-a)', b = 'var(--sample-b)';
+    if (effect === 'energy') {
+      const core = svg(sample, 'radialGradient', { id:'energy-core' });
+      for (const [offset, color, opacity] of [[0,'white',1],[.25,'white',1],[.48,a,1],[.65,b,.85],[1,b,0]]) {
+        svg(core, 'stop', { offset, 'stop-color':color, 'stop-opacity':opacity });
+      }
+      svg(art, 'path', { fill:b, d:'M3 18 9 12 6 12 14 7 19 14 8 20 10 16Z' });
+      svg(art, 'path', { fill:a, d:'M5 17 12 11 9 11 15 8 17 14 10 18 12 14Z' });
+      svg(art, 'circle', { cx:15.5, cy:10.5, r:7.5, fill:'url(#energy-core)' });
+      svg(art, 'path', { stroke:a, d:'M9 7 12 5 12 7 15 5M18 17 21 14' });
+    } else if (effect === 'beam') {
+      svg(art, 'path', { fill:b, d:'M3 16Q15 24 21 6Q14 16 3 16Z' });
+      svg(art, 'path', { fill:a, d:'M3 16C9 12 13 17 21 6Q15 20 3 16Z' });
+      svg(art, 'path', { stroke:'white', 'stroke-width':.9, d:'M7 16Q16 17 20 7' });
+      svg(art, 'path', { stroke:b, d:'M10 21 13 20M17 18 19 16' });
+      svg(art, 'path', { stroke:a, d:'M5 12 9 11M12 9 14 8' });
+      svg(art, 'path', { ...arc, stroke:'var(--sample-tip)', d:'M15 7 20.5 6.5 20 12' });
+    }
+  }
   function choices(parent, title, options, field) {
-    const group = div(parent, 'chips');
+    const group = div(parent, field === 'sendEffect' ? 'effect-options' : 'chips');
     group.setAttribute('role', 'group');
     label(group, title);
     for (const [text, value] of options) {
       const b = button(group, '', text, () => edit({ [field]: value }));
+      if (field === 'sendEffect') effectSample(b, value);
       inputs.push((draft, busy) => {
         pressed(b, draft[field] === value);
-        b.disabled = busy || (field === 'reverse' && draft.mode !== 'animated');
+        b.disabled = busy || (field !== 'mode' && draft.mode !== 'animated');
       });
     }
     return group;
   }
-  const modes = choices(panel, '边框效果', appearance.modes, 'mode');
-  const hint = div(panel, 'mode-hint', '任务中输入框带淡底色。「流光」另含输入和发送动效。');
+  function animationSetting(title, options, field) {
+    const row = div(body, 'row animation-setting');
+    element(row, 'span', '', title);
+    return choices(row, title, options, field);
+  }
+  const modes = choices(body, '边框效果', appearance.modes, 'mode');
+  const hint = div(body, 'mode-hint', '任务中输入框带淡底色。「流光」另含输入和发送动效。');
   hint.id = 'mode-hint';
   modes.setAttribute('aria-describedby', hint.id);
-  const picker = mountPalettes(div(panel, 'cg-palettes'), appearance, { edit, flush, preview, change });
+  const effects = animationSetting('发射效果', appearance.sendEffects, 'sendEffect');
+  function setEffectColors({ first, second }) {
+    effects.style.setProperty('--sample-a', first);
+    effects.style.setProperty('--sample-b', second);
+  }
+  const picker = mountPalettes(div(body, 'cg-palettes'), appearance, { edit, flush, preview, change });
   inputs.push(picker.update);
   for (const [field, title] of [['width', '输入框粗细'], ['frameWidth', '外圈粗细']]) {
-    const row = element(panel, 'label', 'setting');
+    const row = element(body, 'label', 'setting');
     element(row, 'span', '', title);
-    const width = element(row, 'input');
-    width.type = 'range';
-    label(width, title);
-    Object.assign(width, appearance.ranges.width);
+    const slider = element(row, 'input');
+    slider.type = 'range';
+    label(slider, title);
+    Object.assign(slider, appearance.ranges[field]);
     const out = element(row, 'output');
-    if (field === 'frameWidth') {
-      width.onfocus = () => previewFrame(true);
-      width.onblur = () => previewFrame(false);
-    }
-    width.oninput = () => edit({ [field]:width.valueAsNumber }, true);
-    width.onchange = flush;
+    slider.oninput = () => edit({ [field]:slider.valueAsNumber }, true);
+    slider.onchange = flush;
     inputs.push((draft, busy) => {
-      if (width.valueAsNumber !== draft[field]) width.value = draft[field];
-      width.disabled = busy || draft.mode === 'off';
+      if (slider.valueAsNumber !== draft[field]) slider.value = draft[field];
+      slider.disabled = busy || draft.mode === 'off';
       out.textContent = draft[field] + ' px';
-      width.setAttribute('aria-valuetext', out.textContent);
+      slider.setAttribute('aria-valuetext', out.textContent);
     });
   }
-  inputs.push(mountSpeedCurve(div(panel, 'cg-curve'), appearance, { edit, flush }));
-  const direction = div(panel, 'row');
-  element(direction, 'span', '', '流动方向');
-  choices(direction, '方向', [['顺时针',false],['逆时针',true]], 'reverse').classList.add('direction');
+  inputs.push(mountSpeedCurve(div(body, 'cg-curve'), appearance, { edit, flush }));
+  animationSetting('流动方向', [['顺时针',false],['逆时针',true]], 'reverse');
 
   const footer = div(panel, 'release');
   footer.hidden = true;
@@ -137,5 +167,5 @@ module.exports = function mountPanel(panel, appearance, { edit, flush, onRefresh
   function renderInputs(draft, busy) {
     for (const update of inputs) update(draft, busy);
   }
-  return { note, alert, reset, refresh, picker, renderInputs, updateRelease, showVersion, clearResult };
+  return { note, alert, reset, refresh, picker, renderInputs, setEffectColors, updateRelease, showVersion, clearResult };
 };

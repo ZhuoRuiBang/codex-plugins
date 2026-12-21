@@ -31,6 +31,9 @@
   h1 { display:flex; align-items:center; gap:10px; margin:0; font-size:17px; font-weight:600; white-space:nowrap }
   svg { display:block; fill:none; stroke:currentColor; stroke-width:1.65; stroke-linejoin:round; stroke-linecap:round; width:20px; height:20px; flex:none }
   h1 svg { width:24px; height:24px }
+  .frame-setting { display:flex; align-items:center; gap:8px; margin-left:auto; font-size:13px; white-space:nowrap }
+  .frame-setting input { margin:0; width:clamp(100px,14cqw,160px); height:28px; cursor:pointer; accent-color:var(--cg-b) }
+  .frame-setting output { width:6ch; text-align:right; font-variant-numeric:tabular-nums; color:var(--muted) }
   button { appearance:none; color:inherit; font:inherit; background:none; border:0; padding:0; cursor:pointer; border-radius:9px;
     min-width:36px; height:36px; display:grid; place-items:center; touch-action:manipulation }
   button:hover { background:var(--hover) }
@@ -90,6 +93,12 @@
   #seek::-moz-range-track { height:4px; background:var(--rail); border-radius:5px }
   #seek::-moz-range-progress { height:4px; background:var(--cg-b) }
   #seek::-moz-range-thumb { width:12px; height:12px; border:0; background:var(--fg) }
+  @container (width < 730px) {
+    header { flex-wrap:wrap; row-gap:4px }
+    .frame-setting { order:1; flex:1 0 100% }
+    .frame-setting input { flex:1; min-width:0 }
+    #scene { max-height:max(200px, 100svh - 184px) }
+  }
   @container (width < 670px) {
     aside { display:none }
     .composer { width:86cqw }
@@ -154,6 +163,10 @@
       </svg>
       启动预览
     </h1>
+    <label class="frame-setting">外圈粗细
+      <input id="frame-width" type="range" aria-label="外圈粗细">
+      <output for="frame-width"></output>
+    </label>
     <div class="themes">
       <span id="name"></span>
       <div class="swatches" role="group" aria-label="流光配色"></div>
@@ -163,7 +176,7 @@
       </button>
     </div>
   </header>
-  <div id="scene" role="img" aria-label="Codex 启动动效预览，光点汇成标志后散开，窗口外圈轻轻呼吸一次后淡出">
+  <div id="scene" role="img" aria-label="Codex 启动动效预览，光点汇成标志后散开，窗口外圈轻轻呼吸一次后恢复静止">
     <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
     <div class="app" aria-hidden="true">
       <aside>
@@ -226,6 +239,8 @@
 (() => {
   const get = selector => document.querySelector(selector);
   const root = document.documentElement, scene = get('#scene'), app = get('.app');
+  const widthSlider = get('#frame-width'), widthValue = get('.frame-setting output');
+  Object.assign(widthSlider, GlowAppearance.ranges.frameWidth, { value:GlowAppearance.defaults.frameWidth });
   const play = get('#play'), seek = get('#seek'), loop = get('#loop'), speed = get('#rate');
   const quiet = matchMedia('(prefers-reduced-motion: reduce), (forced-colors: active)');
   const logo = new Path2D(glowIntroLogoPath);
@@ -274,16 +289,24 @@
     if (playing && ms >= end) ms = 0;
     schedule();
   }
+  function updateFrame() {
+    const [, first, second] = GlowAppearance.palettes[active];
+    const frameWidth = widthSlider.valueAsNumber;
+    const vars = GlowAppearance.variables({ ...GlowAppearance.defaults, first, second, width:2, frameWidth });
+    for (const key of ['--cg-rail', '--cg-mid', '--cg-width', '--cg-frame-width'])
+      root.style.setProperty(key, vars[key] || '');
+    widthValue.textContent = frameWidth + ' px';
+    widthSlider.setAttribute('aria-valuetext', widthValue.textContent);
+  }
+  widthSlider.oninput = updateFrame;
   function tint(index) {
     active = index;
     const [name, first, second] = GlowAppearance.palettes[index];
     get('#name').textContent = name.split(' ')[0];
     get('.swatches').querySelectorAll('button').forEach((btn, i) => btn.ariaPressed = String(i === index));
-    const vars = GlowAppearance.variables({ ...GlowAppearance.defaults, first, second, width:2, frameWidth:2 });
     root.style.setProperty('--cg-a', first);
     root.style.setProperty('--cg-b', second);
-    for (const key of ['--cg-rail', '--cg-mid', '--cg-width', '--cg-frame-width'])
-      root.style.setProperty(key, vars[key] || '');
+    updateFrame();
     painter.palette({ first, second }, root.classList.contains('light'));
   }
   GlowAppearance.palettes.forEach(([name, a, b], i) => {

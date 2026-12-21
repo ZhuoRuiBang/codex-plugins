@@ -4,15 +4,17 @@
 const GlowAppearance = (() => {
   const defaults = Object.freeze({
     first: '#59eaff', second: '#d0a1ff', speed: 300, width: 1, frameWidth: 1,
-    reverse: false, mode: 'animated'
+    reverse: false, mode: 'animated', sendEffect: 'energy'
   });
   const ranges = {
     width: { min: 1, max: 3, step: 0.5 },
+    frameWidth: { min: 1, max: 2, step: 0.5 },
     speed: { min: 140, max: 840, step: 1 }
   };
   const modes = [['流光', 'animated'], ['静态', 'static'], ['隐藏', 'off']];
+  const sendEffects = [['能量弹', 'energy'], ['经典光束', 'beam']];
   const variableNames = [
-    'rail', 'a', 'b', 'mid', 'width', 'frame-width', 'display', 'still', 'flip'
+    'rail', 'a', 'b', 'mid', 'width', 'frame-width', 'display', 'still', 'flip', 'send-effect'
   ];
   const palettes = [
     ['青紫 · 默认', defaults.first, defaults.second],
@@ -76,12 +78,14 @@ const GlowAppearance = (() => {
         Object.keys(raw).length !== Object.keys(defaults).length ||
         !Object.keys(defaults).every(key => Object.hasOwn(raw, key)) ||
         !hex(raw.first) || !hex(raw.second) ||
-        !validSpeed(raw.speed) || !inRange(raw.width, ranges.width) || !inRange(raw.frameWidth, ranges.width) ||
-        typeof raw.reverse !== 'boolean' || !modes.some(([, value]) => value === raw.mode)) {
+        !validSpeed(raw.speed) || !inRange(raw.width, ranges.width) || !inRange(raw.frameWidth, ranges.frameWidth) ||
+        typeof raw.reverse !== 'boolean' || !modes.some(([, value]) => value === raw.mode) ||
+        !sendEffects.some(([, value]) => value === raw.sendEffect)) {
       throw new Error('流光设置无效，请恢复默认后重新保存。');
     }
     return { first: raw.first.toLowerCase(), second: raw.second.toLowerCase(),
-      speed: raw.speed, width: raw.width, frameWidth: raw.frameWidth, reverse: raw.reverse, mode: raw.mode };
+      speed: raw.speed, width: raw.width, frameWidth: raw.frameWidth, reverse: raw.reverse,
+      mode: raw.mode, sendEffect: raw.sendEffect };
   }
 
   // 仅读取时迁移旧设置。未知格式和同时带有两种速度字段的文件禁止覆盖。
@@ -96,14 +100,15 @@ const GlowAppearance = (() => {
       raw = { ...rest, speed };
     }
     if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
-        Object.keys(raw).some(key => key === 'frameWidth' || !Object.hasOwn(defaults, key))) {
+        Object.keys(raw).some(key => key === 'frameWidth' || key === 'sendEffect' || !Object.hasOwn(defaults, key))) {
       throw new UnsupportedPreferences('请使用支持此格式的流光版本，原设置已保留。');
     }
-    return validate({ reverse: defaults.reverse, mode: defaults.mode, frameWidth: defaults.frameWidth, ...raw });
+    return validate({ reverse: defaults.reverse, mode: defaults.mode, frameWidth: defaults.frameWidth,
+      sendEffect: defaults.sendEffect, ...raw });
   }
 
   function variables(raw) {
-    const { first, second, width, frameWidth, reverse, mode } = validate(raw);
+    const { first, second, width, frameWidth, reverse, mode, sendEffect } = validate(raw);
     const vars = {};
     if (first !== defaults.first || second !== defaults.second) {
       vars['--cg-rail'] = 'linear-gradient(110deg, ' + first + ', ' + second + ')';
@@ -117,6 +122,7 @@ const GlowAppearance = (() => {
     }
     if (width !== defaults.width) vars['--cg-width'] = width + 'px';
     if (frameWidth !== defaults.frameWidth) vars['--cg-frame-width'] = frameWidth + 'px';
+    if (sendEffect !== defaults.sendEffect) vars['--cg-send-effect'] = sendEffect;
     if (mode === 'off') vars['--cg-display'] = 'none';
     if (mode !== 'animated') vars['--cg-still'] = 'none';
     else if (reverse) vars['--cg-flip'] = 'scaleX(-1)';
@@ -128,7 +134,7 @@ const GlowAppearance = (() => {
     return lines.length ? css + '\n:root { ' + lines.join(' ') + ' }\n' : css;
   }
   return {
-    defaults, palettes, paletteLimit, validatePalettes, ranges, modes, variableNames, validate, variables, stylesheet,
+    defaults, palettes, paletteLimit, validatePalettes, ranges, modes, sendEffects, variableNames, validate, variables, stylesheet,
     readPreferences, UnsupportedPreferences, speedPoints, sameSpeed, differs
   };
 })();

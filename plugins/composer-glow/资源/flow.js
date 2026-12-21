@@ -386,9 +386,18 @@ function watchGlowFlow(appearance, onIdle) {
       syncFrame();
     });
   }
+  function hasVisibleLoop() {
+    for (const [el, loop] of loops) if (loop.visible && el.isConnected) return true;
+    return false;
+  }
+  function affectsTask(record) {
+    if (record.attributeName === 'class' || record.attributeName === 'aria-label' ||
+        record.attributeName === 'data-composer-voice-start') return record.target.localName === 'button';
+    return true;
+  }
   const taskObserver = new MutationObserver(records => {
-    if (records.some(record => record.type === 'childList' || record.type === 'attributes'))
-      scheduleFrameSync();
+    // 可见的输入框流光已经能确认任务在运行。隐藏、取消或移除时再检查其他分栏。
+    if (!frameSync && !hasVisibleLoop() && records.some(affectsTask)) scheduleFrameSync();
   });
   function beginTask() {
     taskSeen = true;
@@ -396,9 +405,13 @@ function watchGlowFlow(appearance, onIdle) {
   }
   // 任一分栏还在运行时，窗口外圈保持呼吸。任务状态跨对话共享。
   function syncFrame() {
-    const running = [...document.querySelectorAll(taskSurface)].some(hasTask) ||
-      [...loops].some(([el, loop]) => loop.visible && el.isConnected);
-    // 已开始的首次呼吸自然接入任务节奏。极短任务结束时立即转入淡出。
+    let running = hasVisibleLoop();
+    if (!running) {
+      for (const surface of document.querySelectorAll(taskSurface)) {
+        if (hasTask(surface)) { running = true; break; }
+      }
+    }
+    // 已开始的首次呼吸自然接入任务节奏。极短任务结束时，描边和光晕一起恢复静止。
     if (running) taskSeen = true;
     else if (frame.hasAttribute('data-cg-running')) stopIntroBreath();
     frame.toggleAttribute('data-cg-running', running);
@@ -458,7 +471,8 @@ function watchGlowFlow(appearance, onIdle) {
   document.addEventListener('animationstart', start, true);
   document.addEventListener('visibilitychange', visibility, { signal:events.signal });
   taskObserver.observe(document, { childList:true, subtree:true, attributes:true,
-    attributeFilter:['aria-label', 'aria-hidden', 'class', 'disabled', 'hidden',
+    attributeFilter:['aria-label', 'aria-hidden', 'class', 'hidden', 'data-composer-trailing-controls',
+      'data-composer-surface-variant',
       'data-app-shell-active-page', 'data-codex-inactive-chat-pane', 'data-composer-appearance', 'data-composer-voice-start',
       'data-cg-follow-up'] });
   for (const animation of document.getAnimations()) track(animation);
