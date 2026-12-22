@@ -38,13 +38,37 @@ module.exports = function mountPanel(panel, appearance, { edit, flush, onRefresh
   const body = div(panel, 'panel-body');
   const inputs = [];
   const pressed = (b, on) => b.setAttribute('aria-pressed', String(on));
-  // 对话加载缩略图沿用当前双色。悬停时只播放 CSS 动画。
-  function loadingSample(button, effect) {
+  // 缩略图沿用当前双色。悬停时只播放 CSS 动画。
+  function effectSample(button, effect) {
     const sample = svg(button, 'svg', { ...icon, width:26, height:26, viewBox:'0 0 26 26', class:effect });
     button.prepend(sample);
     const art = svg(sample, 'g', { 'stroke-linecap':'round', 'stroke-linejoin':'round' });
     const a = 'var(--sample-a)', b = 'var(--sample-b)';
-    if (effect === 'stardust') {
+    if (effect === 'energy') {
+      const core = svg(sample, 'radialGradient', { id:'energy-core' });
+      for (const [offset, color, opacity] of [[0,'white',1],[.25,'white',1],[.48,a,1],[.65,b,.85],[1,b,0]]) {
+        svg(core, 'stop', { offset, 'stop-color':color, 'stop-opacity':opacity });
+      }
+      svg(art, 'path', { fill:b, d:'M3 18 9 12 6 12 14 7 19 14 8 20 10 16Z' });
+      svg(art, 'path', { fill:a, d:'M5 17 12 11 9 11 15 8 17 14 10 18 12 14Z' });
+      svg(art, 'circle', { cx:15.5, cy:10.5, r:7.5, fill:'url(#energy-core)' });
+      svg(art, 'path', { stroke:a, d:'M9 7 12 5 12 7 15 5M18 17 21 14' });
+    } else if (effect === 'beam') {
+      svg(art, 'path', { fill:b, d:'M3 16Q15 24 21 6Q14 16 3 16Z' });
+      svg(art, 'path', { fill:a, d:'M3 16C9 12 13 17 21 6Q15 20 3 16Z' });
+      svg(art, 'path', { stroke:'white', 'stroke-width':.9, d:'M7 16Q16 17 20 7' });
+      svg(art, 'path', { stroke:b, d:'M10 21 13 20M17 18 19 16' });
+      svg(art, 'path', { stroke:a, d:'M5 12 9 11M12 9 14 8' });
+      svg(art, 'path', { ...arc, stroke:'var(--sample-tip)', d:'M15 7 20.5 6.5 20 12' });
+    } else if (effect === 'portal') {
+      art.setAttribute('transform','rotate(24 13 13)');
+      for (const [cy,stroke] of [[18,a],[8,b]]) {
+        const gate = svg(art, 'g', {});
+        svg(gate, 'ellipse', { cx:13, cy, rx:8, ry:2.9, stroke, 'stroke-width':1.65 });
+        svg(gate, 'path', { stroke:'var(--sample-tip)', 'stroke-width':1.6, d:cy === 18 ? 'M13 21v-4' : 'M13 9V5' });
+        if (cy === 8) svg(gate, 'circle', { cx:13, cy:5, r:1.65, fill:'var(--sample-tip)' });
+      }
+    } else if (effect === 'stardust') {
       svg(art, 'path', { fill:'var(--sample-tip)', d:'M13 5Q14 12 21 13Q14 14 13 21Q12 14 5 13Q12 12 13 5' });
       for (const [cx, cy, fill] of [[7,8,a],[10,4,b],[18,7,b],[20,17,a],[9,19,b],[5,16,a]])
         svg(art, 'circle', { cx, cy, r:1.1, fill });
@@ -64,16 +88,17 @@ module.exports = function mountPanel(panel, appearance, { edit, flush, onRefresh
     }
   }
   function choices(parent, title, options, field) {
-    const samples = field === 'loadingEffect';
-    const group = div(parent, samples ? 'loading-options' : 'chips');
+    const samples = field === 'sendEffect' || field === 'loadingEffect';
+    const group = div(parent, samples ? 'effect-options' : 'chips');
+    if (field === 'loadingEffect') group.classList.add('loading-options');
     group.setAttribute('role', 'group');
     label(group, title);
     for (const [text, value] of options) {
       const b = button(group, '', text, () => edit({ [field]: value }));
-      if (samples) loadingSample(b, value);
+      if (samples) effectSample(b, value);
       inputs.push((draft, busy) => {
         pressed(b, draft[field] === value);
-        b.disabled = busy || (samples ? draft.mode === 'off' :
+        b.disabled = busy || (field === 'loadingEffect' ? draft.mode === 'off' :
           field !== 'mode' && draft.mode !== 'animated');
       });
     }
@@ -85,9 +110,10 @@ module.exports = function mountPanel(panel, appearance, { edit, flush, onRefresh
     return choices(row, title, options, field);
   }
   const modes = choices(body, '边框效果', appearance.modes, 'mode');
-  const hint = div(body, 'mode-hint', '「流光」启用加载、输入和「星空跃」发送动效。');
+  const hint = div(body, 'mode-hint', '「流光」会播放对话加载、输入和发送动效。');
   hint.id = 'mode-hint';
   modes.setAttribute('aria-describedby', hint.id);
+  animationSetting('发射效果', appearance.sendEffects, 'sendEffect');
   const loading = animationSetting('对话加载', appearance.loadingEffects, 'loadingEffect');
   inputs.push(draft => loading.classList.toggle('still', draft.mode !== 'animated'));
   function setEffectColors({ first, second }) {

@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>星空跃发送预览 · 输入框流光</title>
+<title>发送预览 · 输入框流光</title>
 <link rel="stylesheet" href="composer-glow.css">
 <link rel="stylesheet" href="flow.css">
 <link rel="stylesheet" href="charge.css">
@@ -46,15 +46,21 @@
     header [role=group], label { display:none }
   }
   @media (max-width:620px) {
+    header .effects { order:1; width:100%; flex-wrap:wrap }
+    .effects button { flex:1 }
     header { justify-content:space-between }
     button { padding:9px }
     small { width:100% }
     .bubble { max-width:85% }
   }
+  @media (max-width:345px) {
+    .effects button { padding-inline:4px }
+  }
 </style>
 <main>
   <header>
-    <h1>星空跃发送预览</h1>
+    <h1>发送预览</h1>
+    <div class="effects" role="group" aria-label="发射效果"></div>
     <div class="rates" role="group" aria-label="播放速度">
       <button aria-pressed="true">0.7×</button>
       <button aria-pressed="false">0.5× 慢放</button>
@@ -86,6 +92,7 @@
 <script src="appearance.js"></script>
 <script src="flow.js"></script>
 <script src="charge.js"></script>
+<script src="beam.js"></script>
 <script src="trails.js"></script>
 <script src="hybrid.js"></script>
 <script src="flight.js"></script>
@@ -97,9 +104,25 @@
   const rates = root.querySelectorAll('.rates button');
   const style = root.style;
   const mint = { ...GlowAppearance.defaults, first:'#76de58', second:'#1ed4bb', speed:450, width:2 };
+  const requested = GlowAppearance.resolveSendEffect(location.hash.slice(1));
+  const preset = GlowAppearance.sendEffects.find(([,id]) => requested === id);
+  if (preset) mint.sendEffect = preset[1];
   const example = '今晚有星星，抬头看看。';
   if (location.hash === '#portal') editor.value = example;
   for (const [key,value] of Object.entries(GlowAppearance.variables(mint))) style.setProperty(key,value);
+  const effects = get('.effects');
+  for (const [name,value] of GlowAppearance.sendEffects) {
+    const choice = document.createElement('button');
+    choice.textContent = name;
+    choice.ariaPressed = String(value === mint.sendEffect);
+    choice.onclick = () => {
+      for (const item of effects.children) item.ariaPressed = String(item === choice);
+      style.setProperty('--cg-send-effect',value);
+      get('#renderer').textContent = '';
+      sending.refresh();
+    };
+    effects.append(choice);
+  }
   const flow = watchGlowFlow(GlowAppearance, end);
   root.append(flow.frame);
   flow.setSpeed(mint.speed);

@@ -189,7 +189,7 @@ function createGlowTrailPainter(ctx,config,mark,flare,clamp) {
   function impact(plan,after) {
     const {endX:x,endY:y}=plan;
     const u=clamp(after/burstDuration), fade=(1-u)**2;
-    const spread=plan.span*(1-(1-u)**3);
+    const spread=Math.min(plan.span,54)*(1-(1-u)**3);
     mark(x-66,y-18,x+66,y+50);
     for (const side of [-1,1]) {
       const ink=side<0 ? first : second;

@@ -311,7 +311,7 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
           const merged = { ...saved };
           for (const key of edited) merged[key] = draft[key];
           setDraft(merged);
-          message = '已保存';
+          message = reply.temporary ? '发射效果仅本次生效' : '已保存';
         } else if (edited.size) {
           for (const key of last.fields) edited.add(key);
         } else {

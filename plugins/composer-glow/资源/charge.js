@@ -34,13 +34,13 @@ function createGlowCharge(button, factor = 1) {
   layer.append(particles);
   box?.append(layer);
 
-  let x, y, radius, right, bottom, outward = false, nextRay = 0, nextDraw = 0;
+  let x, y, radius, right, bottom, collapse, outward = false, nextRay = 0, nextDraw = 0;
   let pathVersion = 0;
   const rays = [];
-  function refresh() {
+  function refresh(origin) {
     // 删空时宿主可能先换掉按钮，保留最后的圆心供剩余光点散开。
-    if (!button.isConnected || !layer.isConnected) return;
-    const rect = button.getBoundingClientRect(), area = layer.getBoundingClientRect();
+    if ((!origin && !button.isConnected) || !layer.isConnected) return;
+    const rect = origin || button.getBoundingClientRect(), area = layer.getBoundingClientRect();
     if (!rect.width || !rect.height || !area.width) return;
     const cx = rect.left - area.left + rect.width / 2, cy = rect.top - area.top + rect.height / 2;
     // 描边和光点共用按钮的实际外沿，避免在两者之间留出空隙。
@@ -57,7 +57,7 @@ function createGlowCharge(button, factor = 1) {
     layer.style.setProperty('--cg-cy', y + 'px');
     layer.style.setProperty('--cg-radius', radius + 'px');
   }
-  const resize = new ResizeObserver(refresh);
+  const resize = new ResizeObserver(() => refresh());
   resize.observe(layer);
   resize.observe(button);
   refresh();
@@ -175,10 +175,25 @@ function createGlowCharge(button, factor = 1) {
     if (outward) disperse(-delta, !count, duration);
     else drawIn(heat, duration);
   }
+  // 清稿后按钮可能已经换成停止按钮。让尚未到达的光点和描边一起收进同一个球心。
+  function absorb(origin, duration) {
+    resize.disconnect();
+    if (!layer.isConnected) return false;
+    if (outward) stop();
+    refresh(origin);
+    layer.style.transformOrigin = 'var(--cg-cx) var(--cg-cy)';
+    collapse = layer.animate([
+      { transform:'scale(1)', opacity:1 },
+      { transform:'scale(.82)', opacity:1, offset:.38 },
+      { transform:'scale(.2)', opacity:0 }
+    ], { duration:duration * .76, easing:'ease-in', fill:'forwards' });
+    return rays.some(ray => ray.animation?.playState === 'running');
+  }
   function dispose() {
     resize.disconnect();
+    collapse?.cancel();
     stop();
     layer.remove();
   }
-  return { update, follow, dispose };
+  return { update, follow, absorb, dispose };
 }

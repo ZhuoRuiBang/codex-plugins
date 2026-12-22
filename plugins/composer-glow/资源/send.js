@@ -75,7 +75,9 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
   }
   function beginEdit() {
     // 上一条已经清稿时，新一轮输入不应撤掉正在等气泡就位的发送。
-    if (pending && !pending.cleared()) pending.finish();
+    if (!pending) return;
+    if (pending.cleared()) pending.dropIntake();
+    else pending.finish();
   }
   function reset() {
     suspended = null;
@@ -167,7 +169,7 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
       deferred = 0;
       pending?.cleared();
       charge?.update(0, delta);
-      // 等最后一批散开结束再释放光点和尺寸监听。发送时确认清稿后立即释放。
+      // 等最后一批散开结束再释放光点和尺寸监听。发送时由聚气动画接管。
       if (charge && !pending && !cleanup) cleanup = setTimeout(() => {
         cleanup = 0;
         if (!count && !pending) dropCharge();
@@ -198,7 +200,7 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
     deferred = 0;
   }
 
-  // 每次提交只读一次，试色不改变已在飞行的星空跃。
+  // 每次提交只读一次，切换发射效果或试色不改变已在飞行的轨迹。
   function palette(box) {
     const style = getComputedStyle(box);
     const variable = name => style.getPropertyValue('--cg-' + name).trim();
@@ -210,9 +212,14 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
     let second = color('lilac', color('b', appearance.defaults.second));
     if (variable('flip') === 'scaleX(-1)') [first, second] = [second, first];
     const width = parseFloat(variable('width')) || appearance.defaults.width;
-    const scheme = style.colorScheme;
-    const dark = scheme === 'dark' || (scheme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
-    return { first, second, width, dark, center:color('center', '#ffffff') };
+    const selected = variable('send-effect');
+    const sendEffect = appearance.sendEffects.some(([, value]) => value === selected) ? selected : appearance.defaults.sendEffect;
+    const palette = { first, second, width, sendEffect, beam:color('beam', color('mid', '#95c6ff')), center:color('center', '#ffffff') };
+    if (sendEffect === 'portal') {
+      const scheme = style.colorScheme;
+      palette.dark = scheme === 'dark' || (scheme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+    }
+    return palette;
   }
   function launch(box, source, getBubble, colors, flight, home, probe) {
     let held = box.hasAttribute('data-cg-launch'), border;
@@ -318,7 +325,8 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
     // 回车和点击可能对应同一次提交。只替换未确认的等待，已发射的动效继续播放。
     pending?.finish();
     armed = null;
-    let box = surface, tick, target, clip, settleUntil, sample;
+    let box = surface, tick, target, clip, settleUntil, sample, intake, preparing;
+    let allowPrime = !home && colors.sendEffect === 'energy';
     let draftCleared = false, changed = false, navigated = false;
     // 首页提交后，地址、气泡和对话输入框的挂载顺序不固定。只允许首条消息跨一次页面。
     function samePage() {
@@ -328,14 +336,27 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
       page = location.pathname;
       return true;
     }
+    function dropIntake() {
+      allowPrime = false;
+      preparing?.stop();
+      preparing = null;
+      intake?.dispose();
+      intake = null;
+    }
     function cleared() {
       if (!draftCleared && (!field.isConnected || !/[^\s\u200b\ufeff]/.test(contents(field)) ||
           (home && (navigated || field.closest(inactive) || !field.getClientRects().length)))) {
         draftCleared = true;
         if (!queue) flow.beginTask();
         if (home) probe = feedback.beginProbe?.(submitted);
-        // 未清稿的回车不影响当前输入。
-        if (editor === field) dropCharge();
+        // 仅能量弹吸入旧光点。未清稿的回车不影响当前输入。
+        if (editor === field) {
+          if (colors.sendEffect !== 'energy') dropCharge();
+          else {
+            intake = charge;
+            armed = charge = button = null;
+          }
+        }
         // 气泡可能先于清稿出现。textarea.value 的变化不会触发节点观察器。
         schedule();
       }
@@ -409,7 +430,7 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
       // 首页的发送按钮在窗口中部，不能用它的快照代替对话页的起点。
       if (!home) return originRect || source;
     }
-    // 收起多行草稿或切到停止按钮时，飞行轨迹跟随本帧的按钮位置。
+    // 聚气与气泡检查共用本帧的按钮位置。收起多行草稿或切到停止按钮时跟随新位置。
     let originTime, originRect;
     function originAt(now) {
       if (originTime !== now) {
@@ -417,6 +438,15 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
         originTime = now;
       }
       return originRect;
+    }
+    // 只在确认清稿后接管旧光点。首页必须等对话页的真实按钮出现。
+    function prime(now) {
+      if (!allowPrime || !box.isConnected) return;
+      const origin = originAt(now);
+      if (preparing) return preparing.followButton(origin);
+      preparing = createGlowFlight(origin, power, colors, factor, intake, painters);
+      intake = null;
+      preparing.prime(originAt);
     }
     function check(now) {
       tick = 0;
@@ -432,7 +462,10 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
       if (!rect && (!target?.isConnected || recheck || performance.now() >= settleUntil)) {
         rect = locate();
       }
-      if (!rect) return retryLayout();
+      if (!rect) {
+        prime(now);
+        return retryLayout();
+      }
       // 首页可能被保留在后台。用气泡所在对话的输入框接管发射位置和边框。
       const current = home ? threadSurface(target) : box;
       if (!current) return retryLayout();
@@ -446,25 +479,30 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
       const top = bounds ? bounds.bottom + 1 : body.getBoundingClientRect().top;
       const limit = Math.min(origin.top - 12, top > 0 ? top : innerHeight);
       if (current !== box) {
+        dropIntake();
         releaseBorder();
         box = current;
         box.setAttribute('data-cg-launch', '');
       }
       if (rect.bottom <= 0 || rect.bottom > limit || (bounds && rect.top < bounds.top - 1) ||
           rect.right <= 0 || rect.left >= innerWidth) {
+        prime(now);
         // 只有结构变化时才重查屏外目标，滚动帧不重复扫描整段对话。
         if (recheck && queue && !clip) locate();
         return retryLayout();
       }
-      // 宿主可能先给气泡占位，再淡入整行。继续检查直到可见或本次发送等待超时。
+      // 宿主可能先给气泡占位，再淡入整行。完全透明时留在按钮聚气，
+      // CSS 动画不触发节点变化，继续检查直到可见或本次发送等待超时。
       if (target.checkVisibility?.({opacityProperty:true,visibilityProperty:true,contentVisibilityAuto:true}) === false) {
+        prime(now);
         return schedule();
       }
       // 新聊天切到对话页时直接显示首条消息。
       sample = { time:now, target, rect, originAt, animateEntry:!home };
       finish(true);
-      const flight = createGlowFlight(origin, power, colors, factor, painters, probe);
+      const flight = preparing || createGlowFlight(origin, power, colors, factor, intake, painters, probe);
       launch(box, origin, getBubble, colors, flight, home, probe);
+      preparing = intake = null;
     }
     // 布局过渡未必会产生滚动或节点变化，只在气泡刚插入时逐帧等待。
     function retryLayout() {
@@ -479,6 +517,7 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
     function finish(launching = false) {
       box.removeAttribute('data-cg-follow-up');
       if (!launching) {
+        dropIntake();
         releaseBorder();
         if (probe) probe.report({ reason:'noBubble', wait:performance.now() - probe.start });
       }
@@ -510,7 +549,7 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
     document.addEventListener('scroll', schedule, options);
     window.addEventListener('resize', schedule, options);
     const timer = setTimeout(finish, home ? 6000 : 2600);
-    pending = { finish, cleared, submitted };
+    pending = { finish, cleared, dropIntake, submitted };
     schedule();
   }
 
