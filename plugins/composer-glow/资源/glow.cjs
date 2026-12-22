@@ -7,7 +7,7 @@ const appearance = require('./appearance.js');
 const controls = require('./controls.cjs');
 const { base, safeFile } = require('./preferences.cjs');
 const { loadInterface, runtimeSignature } = require('./effects.cjs');
-const { initialVersion, sessionRelease, committedVersion, helperVersion } = require('./release.cjs');
+const { initialVersion, sessionRelease, committedVersion } = require('./release.cjs');
 const { latestStable, newer, updateBlocker, installStable, prefetchOnExit } = require('./startup.cjs');
 const { toolbarTimeoutMs } = controls;
 let installing;
@@ -119,7 +119,7 @@ function observeInstallation(onChange, onRemoved, onUpdate, client, onReload) {
     watcher = fs.watch(base, { persistent: false }, (_, filename) => {
       if (stopped) return;
       if (!filename || filename === '.ui-ready' || filename === '.plugin-paused') checkUpdate = true;
-      else if (!['.glow-reload', '外观.json', '外圈.json', '发射.json', '对话加载.json', '.owner'].includes(filename)) return;
+      else if (!['.glow-reload', '外观.json', '外圈.json', '对话加载.json', '.owner'].includes(filename)) return;
       clearTimeout(timeout);
       timeout = setTimeout(load, 80);
     });
@@ -250,9 +250,6 @@ function runSession(name) {
   let nextId = 0, closed = false, introPending = true;
   let subscribed = false, subscribing = false, scanning = false, scanPending = false, sawWindow = false;
   let current = appearance.defaults, removed = false;
-  // 旧常驻版会把不认识的发射效果视为整个偏好文件损坏。单次试用时仅在内存里切换新增效果。
-  const legacyPreview = !locked && __dirname !== base && newer('1.5.2', helperVersion());
-  let previewEffect;
   const flightLog = firstSendLog();
   const styled = 'Codex PID ' + app.pid + ' 已接收流光样式。' +
     (flightLog && __dirname !== base ? '已开启本次首发采样。' : '');
@@ -309,7 +306,6 @@ function runSession(name) {
   }
   function setAppearance(settings, source) {
     if (closed || removed) return;
-    if (previewEffect) settings = { ...settings, sendEffect:previewEffect };
     if (!appearance.differs(settings, current)) return;
     // 速度和对话加载效果由控件直接同步，不必为它们逐窗查询页面和生成样式表。
     const changed = appearance.styleDiffers(settings, current);
@@ -576,13 +572,9 @@ function runSession(name) {
       case 'palette':
         return { result: controls.changePalette(event.action) };
       case 'save': {
-        const changeEffect = legacyPreview && event.fields?.includes('sendEffect');
-        const temporary = changeEffect && ['portal', 'pounce'].includes(event.settings.sendEffect);
-        const fields = temporary ? event.fields.filter(key => key !== 'sendEffect') : event.fields;
-        const settings = temporary && !fields.length ? current : controls.saveAppearance(event.settings, fields);
-        if (changeEffect) previewEffect = temporary ? event.settings.sendEffect : undefined;
+        const settings = controls.saveAppearance(event.settings, event.fields);
         await setAppearance(settings, sid);
-        return { settings:current, temporary };
+        return { settings:current };
       }
       case 'status': {
         // 详细诊断只留给安装工具，浮层只展示对下次打开的影响。

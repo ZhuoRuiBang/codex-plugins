@@ -6,7 +6,11 @@ function glowPortalRoute({x,cy,endX,endY}) {
   const angle=Math.atan2(dy,dx)+Math.PI/2;
   const bow=Math.min(26,d*.09), r=Math.min(31,d*.138,-dy*.37);
   const entry=.29, exit=.72, hit=525, end=644;
-  const point=t=>({x:x+dx*t-Math.sin(t*Math.PI)*bow,y:cy+dy*t});
+  function point(t,out={}) {
+    out.x=x+dx*t-Math.sin(t*Math.PI)*bow;
+    out.y=cy+dy*t;
+    return out;
+  }
   const clamp=t=>Math.max(0,Math.min(1,t));
   const smooth=t=>{ const u=clamp(t); return u*u*(3-2*u); };
   const bell=(t,a,b,c,d)=>smooth((t-a)/(b-a))*(1-smooth((t-c)/(d-c)));
@@ -35,7 +39,8 @@ function createGlowTrailBrush(ctx,flare) {
     ctx.lineWidth=width;
     ctx.strokeStyle=ink;
     ctx.globalAlpha=clamp(alpha);
-    ctx.stroke(path);
+    if (path) ctx.stroke(path);
+    else ctx.stroke();
   }
   function star(x,y,r,ink,alpha) {
     flare(x,y,4*r,4*r,ink,alpha*.45);
@@ -84,6 +89,8 @@ function createGlowTrailPainter(ctx,config,mark,flare,clamp) {
   const white='#ffffff', pi=Math.PI, tau=2*pi;
   const {stroke,star,spot,glint,ring}=createGlowTrailBrush(ctx,flare);
   const mix=(a,b,t)=>a+(b-a)*t;
+  // 两段尾迹依次绘制。采样点和返回路径共用一份缓冲，星尘短线直接描在当前路径上。
+  const segments=24, sample={}, other=new Float64Array((segments+1)*2);
   const seeds=Array.from({length:75},(_,i)=>{
     const n=Math.sin(i*134.123+876)*942.132;
     return n-Math.floor(n);
@@ -95,9 +102,9 @@ function createGlowTrailPainter(ctx,config,mark,flare,clamp) {
     ctx.rotate(angle);
     if (!hybrid) ring(r,ink,palette.dark,alpha);
     function orbit(size,tilt,from,to,width,color,opacity) {
-      const arc=new Path2D();
-      arc.ellipse(0,0,r*size,r*.36*size,tilt,from,to);
-      stroke(arc,color,width,opacity*alpha);
+      ctx.beginPath();
+      ctx.ellipse(0,0,r*size,r*.36*size,tilt,from,to);
+      stroke(null,color,width,opacity*alpha);
     }
     const angle0=ms*.011*sign;
     for (let i=0;i<2;i++) {
@@ -126,43 +133,45 @@ function createGlowTrailPainter(ctx,config,mark,flare,clamp) {
 
     const onset=bell(ms,0,64,85,199);
     if (onset>0) {
-      const circle=new Path2D();
-      circle.arc(x,cy,buttonRadius+1+(1-(1-clamp(ms/174))**3)*8,0,tau);
-      stroke(circle,first,1.4,onset*.82);
+      ctx.beginPath();
+      ctx.arc(x,cy,buttonRadius+1+(1-(1-clamp(ms/174))**3)*8,0,tau);
+      stroke(null,first,1.4,onset*.82);
       glint(x,cy,3,first,onset,18);
     }
     portal(route.gate(0,ms),first,second,ms,plan.hybrid);
     portal(route.gate(1,ms),second,first,ms,plan.hybrid);
+    const sin=Math.sin(angle), cos=Math.cos(angle);
     for (let i=0;i<26;i++) {
       const t=(ms-209-120*seeds[i+3])/161;
       if (t<=0 || t>=1) continue;
-      const loc=path(mix(entry,exit,t)), offset=(seeds[49+i]-.5)*r*1.48;
-      const streak=new Path2D(), len=2+seeds[i]*11;
-      streak.moveTo(loc.x+offset,loc.y-offset*.33);
-      streak.lineTo(loc.x+offset-Math.sin(angle)*len,loc.y-offset*.33+Math.cos(angle)*len);
-      stroke(streak,t<.49 ? first : second,.5+seeds[9+i]*.85,Math.sin(pi*t)**2*.68);
+      const loc=path(mix(entry,exit,t),sample), offset=(seeds[49+i]-.5)*r*1.48;
+      const len=2+seeds[i]*11;
+      ctx.beginPath();
+      ctx.moveTo(loc.x+offset,loc.y-offset*.33);
+      ctx.lineTo(loc.x+offset-sin*len,loc.y-offset*.33+cos*len);
+      stroke(null,t<.49 ? first : second,.5+seeds[9+i]*.85,Math.sin(pi*t)**2*.68);
     }
 
     // 两段收尖的尾迹各自止于门口，中间只留下星尘。
     function comet({lo,hi,head,alpha},ink,size,radius,ray) {
       if (alpha<=0) return;
       if (hi-lo>.001) {
-        const tail=path(lo), rail=new Path2D(), core=new Path2D(), rim=new Path2D();
+        const tail=path(lo,sample), rail=new Path2D(), core=new Path2D(), rim=new Path2D();
         const tint=ctx.createLinearGradient(tail.x,tail.y,head.x,head.y);
         tint.addColorStop(0,ink+'00');
         tint.addColorStop(.55,ink+'b0');
         tint.addColorStop(1,ink);
-        const other=[];
-        for (let i=0;i<=24;i++) {
-          const u=i/24,t=mix(lo,hi,u),p=path(t);
+        for (let i=0;i<=segments;i++) {
+          const u=i/segments,t=mix(lo,hi,u),p=path(t,sample);
           const vx=dx-pi*bow*Math.cos(pi*t);
           const v=size*(.14+u*u)*(.5+.68*Math.sin(pi*u))/Math.hypot(vx,dy);
           rail.lineTo(p.x,p.y);
           if (u>=.64) core.lineTo(p.x,p.y);
           rim.lineTo(p.x+dy*v,p.y-vx*v);
-          other.push([p.x-dy*v,p.y+vx*v]);
+          other[2*i]=p.x-dy*v;
+          other[2*i+1]=p.y+vx*v;
         }
-        for (let i=other.length-1;i>=0;i--) rim.lineTo(...other[i]);
+        for (let i=other.length-2;i>=0;i-=2) rim.lineTo(other[i],other[i+1]);
         ctx.globalAlpha=alpha;
         ctx.fillStyle=tint;
         ctx.fill(rim);
@@ -180,7 +189,7 @@ function createGlowTrailPainter(ctx,config,mark,flare,clamp) {
   function impact(plan,after) {
     const {endX:x,endY:y}=plan;
     const u=clamp(after/burstDuration), fade=(1-u)**2;
-    const spread=Math.min(plan.span,54)*(1-(1-u)**3);
+    const spread=plan.span*(1-(1-u)**3);
     mark(x-66,y-18,x+66,y+50);
     for (const side of [-1,1]) {
       const ink=side<0 ? first : second;

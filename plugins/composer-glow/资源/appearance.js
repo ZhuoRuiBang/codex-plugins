@@ -4,7 +4,7 @@
 const GlowAppearance = (() => {
   const defaults = Object.freeze({
     first: '#59eaff', second: '#d0a1ff', speed: 300, width: 1, frameWidth: 1,
-    reverse: false, mode: 'animated', sendEffect: 'energy', loadingEffect: 'aurora'
+    reverse: false, mode: 'animated', loadingEffect: 'aurora'
   });
   const ranges = {
     width: { min: 1, max: 3, step: 0.5 },
@@ -12,17 +12,9 @@ const GlowAppearance = (() => {
     speed: { min: 140, max: 840, step: 1 }
   };
   const modes = [['流光', 'animated'], ['静态', 'static'], ['隐藏', 'off']];
-  const sendEffects = [['能量弹', 'energy'], ['经典光束', 'beam'], ['星空跃', 'portal'], ['扑星', 'pounce']];
-  // 仅用于读取已有设置和旧预览链接，保存新值时仍按当前效果列表校验。
-  function resolveSendEffect(value) {
-    if (value === 'helix') return defaults.sendEffect;
-    if (value === 'lightning' || value === 'silk') return 'portal';
-    if (['magnet','plane','crescent','pixels','bloom','pop','tide','focus','koi','sticker','genie'].includes(value)) return 'pounce';
-    return value;
-  }
   const loadingEffects = [['星尘聚合', 'stardust'], ['消息显影', 'shimmer'], ['极光星轨', 'aurora'], ['代码雨', 'rain']];
   const variableNames = [
-    'rail', 'a', 'b', 'mid', 'width', 'frame-width', 'display', 'still', 'flip', 'send-effect'
+    'rail', 'a', 'b', 'mid', 'width', 'frame-width', 'display', 'still', 'flip'
   ];
   const palettes = [
     ['青紫 · 默认', defaults.first, defaults.second],
@@ -90,13 +82,12 @@ const GlowAppearance = (() => {
         !hex(raw.first) || !hex(raw.second) ||
         !validSpeed(raw.speed) || !inRange(raw.width, ranges.width) || !inRange(raw.frameWidth, ranges.frameWidth) ||
         typeof raw.reverse !== 'boolean' || !modes.some(([, value]) => value === raw.mode) ||
-        !sendEffects.some(([, value]) => value === raw.sendEffect) ||
         !loadingEffects.some(([, value]) => value === raw.loadingEffect)) {
       throw new Error('流光设置无效，请恢复默认后重新保存。');
     }
     return { first: raw.first.toLowerCase(), second: raw.second.toLowerCase(),
       speed: raw.speed, width: raw.width, frameWidth: raw.frameWidth, reverse: raw.reverse,
-      mode: raw.mode, sendEffect: raw.sendEffect, loadingEffect: raw.loadingEffect };
+      mode: raw.mode, loadingEffect: raw.loadingEffect };
   }
 
   // 仅读取时迁移旧设置。未知格式和同时带有两种速度字段的文件禁止覆盖。
@@ -111,15 +102,15 @@ const GlowAppearance = (() => {
       raw = { ...rest, speed };
     }
     if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
-        Object.keys(raw).some(key => ['frameWidth','sendEffect','loadingEffect'].includes(key) || !Object.hasOwn(defaults, key))) {
+        Object.keys(raw).some(key => ['frameWidth','loadingEffect'].includes(key) || !Object.hasOwn(defaults, key))) {
       throw new UnsupportedPreferences('请使用支持此格式的流光版本，原设置已保留。');
     }
     return validate({ reverse: defaults.reverse, mode: defaults.mode, frameWidth: defaults.frameWidth,
-      sendEffect: defaults.sendEffect, loadingEffect: defaults.loadingEffect, ...raw });
+      loadingEffect: defaults.loadingEffect, ...raw });
   }
 
   function variables(raw) {
-    const { first, second, width, frameWidth, reverse, mode, sendEffect } = validate(raw);
+    const { first, second, width, frameWidth, reverse, mode } = validate(raw);
     const vars = {};
     if (first !== defaults.first || second !== defaults.second) {
       vars['--cg-rail'] = 'linear-gradient(110deg, ' + first + ', ' + second + ')';
@@ -133,7 +124,6 @@ const GlowAppearance = (() => {
     }
     if (width !== defaults.width) vars['--cg-width'] = width + 'px';
     if (frameWidth !== defaults.frameWidth) vars['--cg-frame-width'] = frameWidth + 'px';
-    if (sendEffect !== defaults.sendEffect) vars['--cg-send-effect'] = sendEffect;
     if (mode === 'off') vars['--cg-display'] = 'none';
     if (mode !== 'animated') vars['--cg-still'] = 'none';
     else if (reverse) vars['--cg-flip'] = 'scaleX(-1)';
@@ -145,8 +135,8 @@ const GlowAppearance = (() => {
     return lines.length ? css + '\n:root { ' + lines.join(' ') + ' }\n' : css;
   }
   return {
-    defaults, palettes, paletteLimit, validatePalettes, ranges, modes, sendEffects, loadingEffects, variableNames, validate, variables, stylesheet,
-    readPreferences, resolveSendEffect, UnsupportedPreferences, speedPoints, sameSpeed, styleDiffers, differs
+    defaults, palettes, paletteLimit, validatePalettes, ranges, modes, loadingEffects, variableNames, validate, variables, stylesheet,
+    readPreferences, UnsupportedPreferences, speedPoints, sameSpeed, styleDiffers, differs
   };
 })();
 if (typeof module !== 'undefined') module.exports = GlowAppearance;

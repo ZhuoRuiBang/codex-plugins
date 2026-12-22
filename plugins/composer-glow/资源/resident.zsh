@@ -31,7 +31,7 @@ plugin_version=''
 plist="$agents/$label.plist"
 runtime=(watch.js launch.zsh startup.cjs glow.cjs resident.zsh
          appearance.js preferences.cjs controls.cjs release.cjs
-         effects.cjs intro.js composer-glow.css flow.css flow.js loading.css loading.js charge.css charge.js beam.js trails.js pounce.js hybrid.js flight.js send.js
+         effects.cjs intro.js composer-glow.css flow.css flow.js loading.css loading.js charge.css charge.js trails.js hybrid.js flight.js send.js
          toolbar.js toolbar.css panel.js palettes.js palettes.css curve.js curve.css)
 legacy_files=(启动流光.command)
 managed_files=("${legacy_files[@]}" ready.pid 状态.txt .glow-reload 外观.json 外圈.json 发射.json 对话加载.json 自定义配色.json .plugin-paused .plugin-owner .ui-ready "${runtime[@]}")
@@ -71,12 +71,15 @@ if owned_file "$binding"; then
   [[ "$(<"$binding")" == "$plugin_id "<->.<->.<-> ]] || fail '插件归属不明，已保留本机设置。'
   bound=1
 fi
-# 仅部分旧安装包含灵动磁。先核对旧版实际加载的资源，避免删除用户的同名文件。
+# 仅清理旧版明确加载的发射脚本，用户的其他同名文件原样保留。
 if [[ $action == (plugin-enable|plugin-cleanup) ]] && (( installed && bound )) &&
-   owned_file "$base/magnet.js" && owned_file "$base/effects.cjs" &&
-   /usr/bin/grep -Fq "'magnet.js'" "$base/effects.cjs"; then
-  legacy_files+=(magnet.js)
-  managed_files+=(magnet.js)
+   owned_file "$base/effects.cjs"; then
+  for file in beam.js magnet.js; do
+    if owned_file "$base/$file" && /usr/bin/grep -Fq "'$file'" "$base/effects.cjs"; then
+      legacy_files+=("$file")
+      managed_files+=("$file")
+    fi
+  done
 fi
 if owned_file "$paused"; then
   [[ "$(<"$paused")" == "$plugin_id" && $bound == 1 ]] || fail '暂停标记异常，已保留文件。'

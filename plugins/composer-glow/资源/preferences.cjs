@@ -5,7 +5,7 @@ const { homedir } = require('node:os');
 const { join } = require('node:path');
 const { randomBytes } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
-const { defaults, ranges, validate, validatePalettes, readPreferences, resolveSendEffect, UnsupportedPreferences } = require('./appearance.js');
+const { defaults, ranges, validate, validatePalettes, readPreferences, UnsupportedPreferences } = require('./appearance.js');
 
 const uid = process.getuid();
 if (!uid || process.geteuid() !== uid) throw new Error('请使用当前 Mac 的登录用户运行。');
@@ -14,7 +14,6 @@ const marker = join(base, '.owner');
 const prefs = join(base, '外观.json');
 // 外圈粗细单独保存，外观.json 保留旧插件认识的六项。
 const frameFile = join(base, '外圈.json');
-const sendFile = join(base, '发射.json');
 const loadingFile = join(base, '对话加载.json');
 const paletteFile = join(base, '自定义配色.json');
 const busyError = '流光管理操作尚未结束，请稍后再试。';
@@ -82,12 +81,10 @@ function readAppearance() {
     if (value === 2.5 || value === 3) return ranges.frameWidth.max;
     return validate({ ...settings, frameWidth:value }).frameWidth;
   });
-  // 兼容已移除的发射效果，用户主动切换之前保留原文件。
-  const sendEffect = readSettingsFile(sendFile, '发射效果', 128, defaults.sendEffect,
-    value => validate({ ...settings, sendEffect:resolveSendEffect(value) }).sendEffect);
+  // 发射固定为星空跃，保留旧版独立偏好文件，旧窗口仍能读取自己的设置。
   const loadingEffect = readSettingsFile(loadingFile, '对话加载效果', 128, defaults.loadingEffect,
     value => validate({ ...settings, loadingEffect:value }).loadingEffect);
-  return { ...settings, frameWidth, sendEffect, loadingEffect };
+  return { ...settings, frameWidth, loadingEffect };
 }
 
 // 与 resident.zsh 使用一致的锁顺序。插件和辅助程序共用 .owner 锁。
@@ -150,7 +147,6 @@ function saveAppearance(raw, fields = Object.keys(defaults)) {
   return withPreferencesLock(prefs, () => {
     const previous = inspectInstallation(true, prefs);
     const previousFrame = inspectInstallation(true, frameFile);
-    const previousSend = inspectInstallation(true, sendFile);
     const previousLoading = inspectInstallation(true, loadingFile);
     // 即使是全量提交，也要先在锁内确认磁盘格式，避免旧窗口覆盖新版偏好。
     let latest;
@@ -165,10 +161,9 @@ function saveAppearance(raw, fields = Object.keys(defaults)) {
     // 浮层打开期间，其他窗口或对话可能改过配色。只合并用户动过的项。
     for (const key of fields) latest[key] = value[key];
     const result = validate(latest);
-    const { frameWidth, sendEffect, loadingEffect, ...original } = result;
+    const { frameWidth, loadingEffect, ...original } = result;
     if (fields.some(key => Object.hasOwn(original, key))) writeSettingsFile(prefs, previous, original);
     if (fields.includes('frameWidth')) writeSettingsFile(frameFile, previousFrame, frameWidth);
-    if (fields.includes('sendEffect')) writeSettingsFile(sendFile, previousSend, sendEffect);
     if (fields.includes('loadingEffect')) writeSettingsFile(loadingFile, previousLoading, loadingEffect);
     return result;
   });
