@@ -31,7 +31,7 @@ function runIntroPerformanceWorker() {
       return frames.length + ' 帧 · 绘制 P95 ' + p95.toFixed(2) + ' ms' + detail;
     }
     const player = createGlowIntroPlayer(painter, stage => {
-      if (stage === 'waiting') self.postMessage(stage);
+      if (stage === 'releasing') self.postMessage(stage);
       if (stage === 'done') self.postMessage(complete ?
         ['飞入  ' + summarize(flight), '散开  ' + summarize(scatter)] : ['未完成绘制，已丢弃本次采样']);
     }, true);
@@ -76,12 +76,12 @@ function showIntroPerformance(scene, shape, theme, autoplay) {
       const current = worker = new Worker(url, { name:'ComposerGlowIntro' });
       current.onmessage = ({ data }) => {
         if (current !== worker) return;
-        if (data === 'waiting') app.style.opacity = 1;
+        if (data === 'releasing') app.style.opacity = 1;
         else finish(data.join('\n'));
       };
       current.onerror = () => { if (current === worker) finish('独立线程绘制失败'); };
-      current.postMessage({ canvas:surface, shape, theme, view, release:glowIntroRelease,
-        startTime:performance.timeOrigin + performance.now() }, [surface]);
+      current.postMessage({ canvas:surface, shape, theme, view,
+        readyAt:performance.timeOrigin + performance.now() }, [surface]);
     } catch { finish('无法启动离屏绘制'); }
   }
   replay.onclick = play;

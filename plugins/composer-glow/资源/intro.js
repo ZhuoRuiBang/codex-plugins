@@ -102,14 +102,24 @@ function watchGlowIntro({ first, second, onImpact }) {
   const { signal } = events;
   const stop = () => events.abort();
   const options = { signal, capture:true };
-  let canvas, shape, player, worker, url, timeout, firstFrameTimeout, frame;
-  let view, theme, advanced = false, painted = false;
-  let startedAt, readyAt, release, hidden, queued = false;
-  let waiting = false, interactive = false, hit = false;
+  let canvas, shape, player, worker, url, timeout, firstFrameTimeout, handoffTimeout, frame;
+  let view, theme, advanced = false;
+  let readyAt = null, hidden, windowVisible, queued = false;
+  let releasing = false, interactive = false;
   const observer = new MutationObserver(schedule);
-  function armTimeout(delay) {
+  function armTimeout(delay, expire = stop) {
     clearTimeout(timeout);
-    timeout = setTimeout(stop, delay);
+    timeout = setTimeout(expire, delay);
+  }
+  function finishWaiting() {
+    // 就绪变更和绘制线程的回执都可能堵在主线程队列中。到期时再核对一次，
+    // 防止已开始交接的画布在散开前被旧的等待超时撤下。
+    if (signal.aborted || releasing) return;
+    cancelAnimationFrame(frame);
+    sync();
+    if (signal.aborted || releasing) return;
+    if (readyAt != null) armTimeout(6000);
+    else stop();
   }
   function disposeWorker() {
     clearTimeout(firstFrameTimeout);
@@ -121,6 +131,7 @@ function watchGlowIntro({ first, second, onImpact }) {
   armTimeout(30000);
   signal.addEventListener('abort', () => {
     clearTimeout(timeout);
+    clearTimeout(handoffTimeout);
     observer.disconnect();
     cancelAnimationFrame(frame);
     disposeWorker();
@@ -131,33 +142,26 @@ function watchGlowIntro({ first, second, onImpact }) {
     player = canvas = null;
   }, { once:true });
 
-  function progress(stage) {
+  function progress(stage, at) {
     if (signal.aborted) return;
     switch (stage) {
-      case 'painted':
-        painted = true;
-        clearTimeout(firstFrameTimeout);
-        break;
       case 'started':
         advanced = true;
-        break;
-      case 'waiting':
-        // 汇聚完成后，底色只由画布控制。
+        clearTimeout(firstFrameTimeout);
+        // 首帧已推进，底色交给画布。即使页面随后繁忙，绘制线程也能独立淡出。
         canvas.style.backgroundColor = '';
-        waiting = true;
-        schedule();
+        break;
+      case 'releasing':
+        releasing = true;
+        armTimeout(6000);
         break;
       case 'reveal':
         // 后台恢复时旧画面可能还在，等绘制端确认底色已清除再放行点击。
         interactive = true;
-        canvas.style.backgroundColor = '';
         canvas.style.pointerEvents = 'none';
         break;
       case 'impact':
-        if (!hit) {
-          hit = true;
-          onImpact?.(startedAt + release + glowIntroImpact);
-        }
+        onImpact?.(at - performance.timeOrigin);
         break;
       case 'done':
         stop();
@@ -166,15 +170,14 @@ function watchGlowIntro({ first, second, onImpact }) {
   }
 
   function initialState() {
-    // 页面和绘制线程的 performance.now() 起点不同。
-    return { view, theme, hidden, release, startTime:performance.timeOrigin + startedAt };
+    return { view, theme, hidden, readyAt };
   }
 
   function fallback() {
     disposeWorker();
-    if (signal.aborted || painted) return stop();
+    if (signal.aborted || advanced) return stop();
     try {
-      // 移交后无法收回控制权。仅在首帧前允许换用本地画布，避免中途从头重播。
+      // 第 0 帧只有底色。只有在动效还没推进时才可换用本地画布，避免中途重播。
       const local = canvas.cloneNode(false);
       canvas.replaceWith(local);
       canvas = local;
@@ -184,13 +187,16 @@ function watchGlowIntro({ first, second, onImpact }) {
   }
 
   function start() {
+    window.removeEventListener('message', windowState);
+    window.removeEventListener('focus', schedule);
+    armTimeout(20000, finishWaiting);
     if (typeof Worker !== 'function' || typeof OffscreenCanvas !== 'function' ||
         !canvas.transferControlToOffscreen) return fallback();
     try {
       url = glowIntroWorkerURL(runGlowIntroWorker);
       const thread = worker = new Worker(url, { name:'ComposerGlowIntro' });
       thread.onmessage = ({ data }) => {
-        if (worker === thread) progress(data);
+        if (worker === thread) progress(data.stage, data.at);
       };
       thread.onerror = thread.onmessageerror = event => {
         if (worker !== thread) return;
@@ -199,13 +205,24 @@ function watchGlowIntro({ first, second, onImpact }) {
       };
       const surface = canvas.transferControlToOffscreen();
       thread.postMessage({ canvas:surface, shape, ...initialState() }, [surface]);
-      if (!hidden) firstFrameTimeout = setTimeout(stop, 1500);
+      if (!hidden) firstFrameTimeout = setTimeout(fallback, 1500);
     } catch { fallback(); }
+  }
+
+  // Electron 会在主窗显示前预绘页面，此时 document.hidden 可能已经是 false，
+  // 连续的帧回调也会正常到达。只取当前窗口发布的显示状态，允许不抢焦点的启动。
+  function windowState(event) {
+    if (event.source !== window || event.origin !== location.origin) return;
+    const data = event.data;
+    if (data?.type !== 'electron-window-focus-changed' || typeof data.isVisible !== 'boolean') return;
+    windowVisible = data.isVisible;
+    schedule();
   }
 
   // 隐藏窗口可能收不到帧回调，仍需及时记录主界面就绪的时间。
   function schedule() {
     if (signal.aborted || frame != null || queued) return;
+    if (!worker && !player && (document.hidden || document.readyState === 'loading')) return;
     if (document.hidden) {
       queued = true;
       queueMicrotask(() => {
@@ -223,7 +240,7 @@ function watchGlowIntro({ first, second, onImpact }) {
     observer.observe(document.body, { childList:true, attributeFilter:['data-desktop-starting'] });
     if (loader) observer.observe(loader, { subtree:true, childList:true, attributeFilter:['hidden', 'aria-hidden', 'class'] });
     const app = document.getElementById('root');
-    if (app && release == null) observer.observe(app, {
+    if (app && !releasing) observer.observe(app, {
       childList:true, subtree:watchShell,
       attributeFilter:['inert', 'data-app-shell-frame', 'data-app-shell-main-titlebar', 'data-app-shell-titlebar']
     });
@@ -232,41 +249,42 @@ function watchGlowIntro({ first, second, onImpact }) {
     frame = null;
     if (signal.aborted) return;
     try {
+      if (!worker && !player && (document.hidden || !innerWidth || !innerHeight)) return;
       const loader = document.querySelector(loaderSelector);
-      if (startedAt == null && !loader) {
+      if (!canvas && !loader) {
         if (document.querySelector('.desktop-switch-loader')) return stop();
-        if (!document.querySelector(shellSelector)) return;
+        if (!document.querySelector(shellSelector)) {
+          // 等显示通知时启动层也可能已移除，此时继续观察主界面的嵌套挂载。
+          if (document.body) observeStartup(null, true);
+          return;
+        }
       }
       const starting = document.body.hasAttribute('data-desktop-starting') ||
         (loader && !loader.hidden && loader.ariaHidden !== 'true');
       if (!allowed(starting) || loader?.querySelector('.startup-loader__status:not([hidden])')) return stop();
       const changes = {};
-      const now = performance.now();
-      if (startedAt == null) {
-        startedAt = now;
-        armTimeout(20000);
-      }
-      const elapsed = now - startedAt;
       if (hidden !== document.hidden) {
         changes.hidden = hidden = document.hidden;
         clearTimeout(firstFrameTimeout);
-        if (worker && !painted && !hidden) firstFrameTimeout = setTimeout(stop, 1500);
+        if (worker && !advanced && !hidden) firstFrameTimeout = setTimeout(fallback, 1500);
       }
-      if (release == null) {
-        if (!starting && document.querySelector(shellSelector)) readyAt ??= elapsed;
-        else readyAt = undefined;
-        // 即使后台的等待通知迟到，也按页面实际就绪时间提亮图标。
-        if (waiting || elapsed >= glowIntroGather) {
-          if (readyAt != null) {
-            changes.release = release = Math.max(glowIntroGather, readyAt) + glowIntroFlash;
-            armTimeout(6000);
-          } else if (!starting && !loader) return stop();
+      if (!releasing) {
+        const ready = !starting && !!document.querySelector(shellSelector);
+        if (ready !== (readyAt != null)) {
+          changes.readyAt = readyAt = ready ? performance.timeOrigin + performance.now() : null;
         }
-      }
-      if (release != null && elapsed >= release + glowIntroEnd) {
-        // 粒子已结束，外圈呼吸可能还有剩余时间。
-        progress('impact');
-        return stop();
+        // 原生启动层消失和主界面解除 inert 不一定在同一帧。给交接留出时间，
+        // 若进入登录等无主界面的页面，仍及时撤下画布。
+        if (ready || starting || loader) {
+          clearTimeout(handoffTimeout);
+          handoffTimeout = null;
+        } else if (handoffTimeout == null) {
+          handoffTimeout = setTimeout(() => {
+            handoffTimeout = null;
+            if (!document.querySelector(shellSelector) && !document.querySelector(loaderSelector) &&
+                !document.body?.hasAttribute('data-desktop-starting')) stop();
+          }, 2000);
+        }
       }
       const light = root.dataset.theme ? root.dataset.theme === 'light' : lightScheme.matches;
       if (theme?.light !== light) {
@@ -282,20 +300,29 @@ function watchGlowIntro({ first, second, onImpact }) {
       }
       observeStartup(loader, !starting && readyAt == null);
       if (!view) return;
-      if (!canvas) {
-        shape = glowIntroShape(loader?.querySelector('#startup-logo-shape path')?.getAttribute('d'));
-        canvas = document.createElement('canvas');
-        canvas.className = 'cg-intro';
-        canvas.setAttribute('aria-hidden', 'true');
-        if (elapsed < glowIntroGather) canvas.style.backgroundColor = light ? '#fafafb' : '#18191c';
-        document.body.append(canvas);
-        start();
-      } else {
-        if (!canvas.isConnected) document.body.append(canvas);
-        if (Object.keys(changes).length) {
-          if (worker) worker.postMessage(changes);
-          else player.update(changes);
+      if (!worker && !player) {
+        // 已聚焦的主窗可能在插件挂载前就显示了。无窗口通知的旧客户端等主界面就绪。
+        const shown = windowVisible ?? (document.hasFocus() || readyAt != null);
+        if (!canvas) {
+          // 预绘时先覆盖原生的完整图标，避免它在六笔起笔之前闪现。
+          // 没有原生启动层时，仍等窗口显示后才覆盖可操作的界面。
+          if (!shown && !(loader && starting)) return;
+          shape = glowIntroShape(loader?.querySelector('#startup-logo-shape path')?.getAttribute('d'));
+          canvas = document.createElement('canvas');
+          canvas.className = 'cg-intro';
+          canvas.setAttribute('aria-hidden', 'true');
+          canvas.style.backgroundColor = light ? '#fafafb' : '#18191c';
+          document.body.append(canvas);
+          return schedule();
         }
+        // 提前挂载只负责遮住原图标。显示信号到达前不创建播放器、不消耗进场时间。
+        if (!shown) return;
+      }
+      if (!canvas.isConnected) document.body.append(canvas);
+      if (!worker && !player) return start();
+      if (Object.keys(changes).length) {
+        if (worker) worker.postMessage(changes);
+        else player.update(changes);
       }
     } catch { stop(); }
   }
@@ -303,7 +330,7 @@ function watchGlowIntro({ first, second, onImpact }) {
   function skip(event) {
     if (!event.isTrusted || interactive) return;
     // 首帧尚未推进时忽略点击。遮挡期间的回车不能误发已恢复的草稿。
-    if (event.type === 'pointerdown' && canvas && !advanced) return;
+    if (event.type === 'pointerdown' && !advanced && (canvas || !document.querySelector(shellSelector))) return;
     if (canvas?.isConnected && event.key === 'Enter' && !event.isComposing) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -314,13 +341,18 @@ function watchGlowIntro({ first, second, onImpact }) {
   for (const type of ['pointerdown', 'keydown', 'wheel']) window.addEventListener(type, skip, options);
   motion.addEventListener('change', stop, { signal });
   lightScheme.addEventListener('change', schedule, { signal });
+  window.addEventListener('message', windowState, { signal });
+  window.addEventListener('focus', schedule, { signal });
   window.addEventListener('resize', schedule, { signal });
   document.addEventListener('visibilitychange', () => {
     cancelAnimationFrame(frame);
-    sync();
+    frame = null;
+    if (worker || player) sync();
+    else schedule();
   }, { signal });
   observer.observe(document, { subtree:true, childList:true, attributeFilter:['inert'] });
-  sync();
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', schedule, { signal, once:true });
+  else schedule();
   return events;
 }
 
@@ -339,34 +371,43 @@ function runGlowIntroWorker() {
   self.onmessage = ({ data }) => {
     if (data.canvas) {
       const painter = createGlowIntro(data.canvas, data.shape);
-      player = createGlowIntroPlayer(painter, stage => self.postMessage(stage), true);
+      player = createGlowIntroPlayer(painter, (stage, at) => self.postMessage({ stage, at }), true);
     }
     player.update(data);
-    if (data.canvas) self.postMessage('painted');
   };
 }
 
 // 独立线程和兼容路径共用时钟。主界面忙时继续扫光，只在阶段切换时通知页面。
 function createGlowIntroPlayer(painter, notify, threaded = false) {
-  let frame, timer, start, release, hidden, lastFill = -Infinity;
-  let advanced = false, waiting = false, revealed = false, hit = false, stopped = false;
+  let frame, timer, start, last, release, readyAt, hidden, lastFill = -Infinity;
+  let advanced = false, revealed = false, hit = false, stopped = false;
   function dispose() {
     stopped = true;
     if (frame != null) cancelAnimationFrame(frame);
     clearTimeout(timer);
   }
-  function draw(now) {
-    // 按同一个起点取当前帧，后台限速不应把动画拉长。
-    const ms = Math.max(0, now - start);
+  function draw(now, catchUp = hidden) {
+    // 进场时六笔共用一帧进度，冷启动遇到长帧时一次最多推进约 33ms。
+    // 定格、等待和后台恢复仍按实际时间推进。
+    if (start == null) start = now;
+    else if (!catchUp && last - start < painter.flightEnd) {
+      start += Math.max(0, now - last - 1000 / 30);
+    } else if (!catchUp && release != null && !hit) {
+      start += Math.max(0, now - last - 100);
+    }
+    last = now;
+    const ms = now - start;
+    // 由实际绘制的一端决定何时提亮。前台不回填已经过去的退场帧。
+    if (release == null && readyAt != null && ms >= glowIntroGather) {
+      const flashAt = catchUp ? Math.max(glowIntroGather, readyAt - start) : ms;
+      release = flashAt + glowIntroFlash;
+      notify('releasing');
+    }
     const out = release == null ? -Infinity : ms - release;
     painter.draw(ms, out);
     if (!advanced && ms > 0) {
       advanced = true;
       notify('started');
-    }
-    if (!waiting && ms >= glowIntroGather) {
-      waiting = true;
-      notify('waiting');
     }
     if (!revealed && out >= glowIntroReveal) {
       revealed = true;
@@ -374,7 +415,7 @@ function createGlowIntroPlayer(painter, notify, threaded = false) {
     }
     if (!hit && out >= glowIntroImpact) {
       hit = true;
-      notify('impact');
+      notify('impact', performance.timeOrigin + start + release + glowIntroImpact);
     }
     if (out >= glowIntroEnd) {
       dispose();
@@ -408,6 +449,7 @@ function createGlowIntroPlayer(painter, notify, threaded = false) {
   }
   function schedule(ms, out, frameStart) {
     clearTimeout(timer);
+    const waiting = ms >= glowIntroGather;
     if (hidden) {
       // 后台只在阶段交接时唤醒。恢复可见时 update 会立刻按当前进度重画。
       if (waiting && release == null) return;
@@ -426,7 +468,9 @@ function createGlowIntroPlayer(painter, notify, threaded = false) {
     if (frame == null && typeof requestAnimationFrame === 'function') {
       frame = requestAnimationFrame(onFrame);
     }
-    if (threaded) {
+    // 和普通预览一样，飞入和六笔描画由帧回调推进。否则合成停顿时，连续的定时器
+    // 补画也能在两个屏幕帧之间跑完整段笔迹。没有帧回调的线程仍用定时器绘制。
+    if (threaded && (ms >= painter.flightEnd || frame == null)) {
       // 从本帧开始计 24ms，绘制耗时不再叠加到补帧等待中。保留原生帧请求。
       const delay = Math.max(4, 24 - (performance.now() - frameStart));
       timer = setTimeout(() => {
@@ -435,9 +479,9 @@ function createGlowIntroPlayer(painter, notify, threaded = false) {
       }, delay);
     }
   }
-  function update({ theme, view, startTime, hidden:background, release:ready }) {
+  function update({ theme, view, readyAt:ready, hidden:background }) {
     if (stopped) return;
-    if (startTime != null) start = startTime - performance.timeOrigin;
+    const wasHidden = hidden;
     if (background != null) {
       hidden = background;
       if (hidden && frame != null) {
@@ -447,8 +491,13 @@ function createGlowIntroPlayer(painter, notify, threaded = false) {
     }
     if (theme) painter.palette(theme, theme.light);
     if (view) painter.resize(...view);
-    if (ready != null) release = ready;
-    draw(performance.now());
+    if (ready !== undefined) readyAt = ready == null ? null : ready - performance.timeOrigin;
+    // 前台进场中途的尺寸和主题变化只重画当前帧，不额外推进六笔。
+    if (frame != null && !wasHidden && !hidden && last - start < painter.flightEnd) {
+      if (theme || view) painter.draw(last - start);
+      return;
+    }
+    draw(performance.now(), wasHidden || hidden);
   }
   return { update, dispose };
 }
