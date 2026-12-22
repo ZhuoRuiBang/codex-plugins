@@ -4,11 +4,12 @@
 
 <h1 align="center">Composer Glow</h1>
 
-<p align="center"><strong>See at a glance when Codex is working.</strong><br>
-A two-color glow for Codex on macOS.</p>
+<p align="center"><strong>Lightweight animations for Codex on macOS</strong><br>
+See which panes have running tasks at a glance.</p>
 
 <p align="center">
   <a href="#install">Install</a> ·
+  <a href="#lightweight-design">Performance</a> ·
   <a href="#startup-animation">Startup</a> ·
   <a href="#send-effects">Send</a> ·
   <a href="#thread-loading">Loading</a> ·
@@ -16,17 +17,23 @@ A two-color glow for Codex on macOS.</p>
   <a href="README.md" lang="zh-CN">中文</a>
 </p>
 
-While a task is running in any pane, the window border pulses and two lights travel around the composer. Both borders settle into a still gradient when the last task finishes or stops.
+Two lights travel around **the composer in each busy pane**. The **window border** pulses as long as any pane has a running task. Both borders settle into a still gradient when the last task finishes or stops.
+
+## Lightweight design
+
+**Composer Glow renders animations outside the Codex main process.** A [dedicated worker](使用说明.md#查看发送动效的绘制模式) draws startup and send particles when available. Otherwise, the UI thread handles the drawing.
+
+Messages go out without waiting for animations. The send worker stops drawing when idle and is released when you hide the window.
 
 ## Startup animation
 
-Six streams of light fly in from the edges and **trace the icon in six simultaneous strokes**. When Codex is ready, the icon scatters into sparks that light up the window border.
+Six streams of light trace the icon together as Codex loads. When the window is ready, the icon scatters into sparks that light up the edges. Click, press a key, or scroll to skip the intro.
 
 [![Six strokes trace the startup icon together before sparks reach the window edges](docs/media/startup.webp)](docs/media/startup.webp?raw=true)
 
 ## Send effects
 
-Sparks gather at the send button as you type or paste, and scatter as you delete. Watch all three effects at half speed, starting with **Energy Burst** (the default), then **Classic Beam** and **Star Jump**.
+Sparks gather at the send button as you type or paste and scatter as you delete. When you send, the light travels to the new message bubble or queue entry. The clip shows **Energy Burst** (the default), **Classic Beam**, and **Star Jump** at half speed.
 
 [![An energy burst, a beam, and a trail of stars through two portals travel from the send button to the message bubble](docs/media/send.webp)](docs/media/send.webp?raw=true)
 
@@ -38,7 +45,7 @@ You can keep typing while a thread opens. If it takes longer than 150 ms, the lo
 
 ## Customization
 
-Pick one of six presets or save your own two-color palette. Adjust each border’s thickness separately and drag points on the speed curve to speed up or slow down the lights around the composer.
+All effects and borders share a two-color palette. Choose one of six presets or save your own. Adjust each border’s thickness separately and set the direction and speed curve of the lights around the composer.
 
 [![The preview on the left responds as the settings panel on the right switches colors, changes border widths and speed, and saves a custom palette](docs/media/customize.webp)](docs/media/customize.webp?raw=true)
 
