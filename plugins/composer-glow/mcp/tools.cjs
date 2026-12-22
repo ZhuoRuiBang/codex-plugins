@@ -1,6 +1,6 @@
 'use strict';
 
-const { defaults, palettes, ranges, modes, sendEffects, validate } = require('../资源/appearance.js');
+const { defaults, palettes, ranges, modes, sendEffects, loadingEffects, validate } = require('../资源/appearance.js');
 const controls = require('../资源/controls.cjs');
 const { helperVersion } = require('../资源/release.cjs');
 const { version } = require('../plugin.json');
@@ -14,7 +14,7 @@ const colors = new Map(palettes.map(([title, first, second]) =>
 const hex = { type:'string', pattern:'^#[0-9a-fA-F]{6}$' };
 const options = {
   preset: { type:'string', minLength:1, maxLength:24,
-    description:'只替换启动动画、窗口外圈、输入框彩边和输入、发送动效共用的两种颜色。可选' + [...colors.keys()].join('、') + '，或 glow_status 返回的自定义配色名称。' },
+    description:'只替换启动动画、对话加载、窗口外圈、输入框彩边和输入、发送动效共用的两种颜色。可选' + [...colors.keys()].join('、') + '，或 glow_status 返回的自定义配色名称。' },
   first: { ...hex, description:'第一束光的颜色。' },
   second: { ...hex, description:'第二束光的颜色。' },
   speed: {
@@ -29,7 +29,9 @@ const options = {
   frameWidth: rangeSchema(ranges.frameWidth, '窗口外圈粗细，单位 px。可选 1、1.5 或 2，默认 1。'),
   reverse: { type:'boolean', description:'输入框流光方向，逆时针为 true，顺时针为 false。' },
   sendEffect: { type:'string', enum:sendEffects.map(([, value]) => value),
-    description:'发送消息时的发射效果。energy 为能量弹（默认），beam 为经典光束。仅在流光模式下播放。' },
+    description:'发送消息时的发射效果。energy 为能量弹（默认），beam 为经典光束，portal 为星空跃，pounce 为扑星。仅在流光模式下播放。' },
+  loadingEffect: { type:'string', enum:loadingEffects.map(([, value]) => value),
+    description:'打开对话等待超过 150 毫秒时的加载效果。stardust 为星尘聚合，shimmer 为消息显影，aurora 为极光星轨（默认），rain 为代码雨。静态模式下显示静止图案，隐藏模式下关闭。' },
   mode: { type:'string', enum:modes.map(([, value]) => value), description:'animated 启用输入、删除和发送动效。首批启动粒子触边后，空闲窗口的外圈呼吸一次，共 1.8 秒。空闲时外圈保留静态渐变边框和淡淡的内侧光晕。任务中描边和光晕同步呼吸、输入框流光，所有任务完成或停止后两圈恢复静止。static 保留静态彩边。两种模式在任务中都给输入框加淡底色。off 隐藏彩边和底色。静态、隐藏和系统「减少动态效果」都会停用流光动效。' },
   reset: { type:'boolean', enum:[true], description:'单独使用，恢复全部默认外观。' }
 };
@@ -38,12 +40,12 @@ const changes = { readOnlyHint:false, destructiveHint:false, idempotentHint:true
 const tools = [
   {
     name:'glow_status', title:'查看流光状态',
-    description:'查看输入框流光是否已加载、当前配色、发射效果和自动加载设置。',
+    description:'查看输入框流光是否已加载、当前配色、发射效果、对话加载效果和自动加载设置。',
     inputSchema:schema({}), annotations:{ readOnlyHint:true, openWorldHint:false }
   },
   {
     name:'set_glow', title:'调整输入框流光',
-    description:'保存本机 Codex 窗口外圈和输入框的流光外观，保留未指定的选项。预设和自选颜色互斥。',
+    description:'保存本机 Codex 窗口外圈、对话加载和输入框的流光外观，保留未指定的选项。预设和自选颜色互斥。',
     inputSchema:{ ...schema(options), minProperties:1 }, annotations:changes
   },
   {

@@ -30,6 +30,7 @@ function mountPalettes(root, appearance, { edit, flush, preview, change }) {
     return { el, first, second, name };
   }
 
+  make(root, 'div', 'palette-title', '预设配色');
   const presets = group('presets', '预设配色');
   const builtins = appearance.palettes.map(([name, first, second]) =>
     swatch(presets, { name, first, second }));

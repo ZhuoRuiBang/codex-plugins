@@ -7,7 +7,7 @@ const appearance = require('./appearance.js');
 const controls = require('./controls.cjs');
 const { base, safeFile } = require('./preferences.cjs');
 const { loadInterface, runtimeSignature } = require('./effects.cjs');
-const { initialVersion, sessionRelease, committedVersion } = require('./release.cjs');
+const { initialVersion, sessionRelease, committedVersion, helperVersion } = require('./release.cjs');
 const { latestStable, newer, updateBlocker, installStable, prefetchOnExit } = require('./startup.cjs');
 const { toolbarTimeoutMs } = controls;
 let installing;
@@ -119,7 +119,7 @@ function observeInstallation(onChange, onRemoved, onUpdate, client, onReload) {
     watcher = fs.watch(base, { persistent: false }, (_, filename) => {
       if (stopped) return;
       if (!filename || filename === '.ui-ready' || filename === '.plugin-paused') checkUpdate = true;
-      else if (!['.glow-reload', '外观.json', '外圈.json', '发射.json', '.owner'].includes(filename)) return;
+      else if (!['.glow-reload', '外观.json', '外圈.json', '发射.json', '对话加载.json', '.owner'].includes(filename)) return;
       clearTimeout(timeout);
       timeout = setTimeout(load, 80);
     });
@@ -163,7 +163,7 @@ function observeInstallation(onChange, onRemoved, onUpdate, client, onReload) {
   return dispose;
 }
 
-// 启动器只报告第一次加载的结果。连接进程随客户端退出。
+// 常驻启动在客户端创建后交还监听器，之后用回执确认。单次试用仍在终端等待首次结果。
 if (process.argv[2] === '--session' && process.send) {
   runSession(process.argv[3]);
 } else if (!['ChatGPT', 'Codex'].includes(process.argv[2]) || !hasSessionLockFile()) {
@@ -180,7 +180,7 @@ if (process.argv[2] === '--session' && process.send) {
   worker.unref();
   let done = false;
   const deadline = setTimeout(() => report({
-    error: '等待流光加载确认超时。请检查输入框，或向「输入框流光」发送「查看流光状态」。'
+    error: '尚未确认流光加载。连接可用时会继续自动重试，请稍后查看流光状态。'
   }), 35000);
   worker.on('message', result => {
     if (done) return;
@@ -212,7 +212,7 @@ function hasSessionLockFile() {
 
 function runSession(name) {
   let reported = false;
-  let fallbackReport;
+  let fallbackReport, reloadDeadline;
   function notify(result) {
     if (reported || !process.connected) return;
     reported = true;
@@ -244,12 +244,44 @@ function runSession(name) {
   app.once('error', () => notify({ error: '无法启动客户端，请检查安装位置。' }));
   const [, , , output, input] = app.stdio;
   if (!output || !input) return;
-  const pending = new Map(), attached = new Set(), sessions = new Map();
+  const pending = new Map(), attached = new Map(), sessions = new Map();
+  const failedTargets = new Set();
+  const retries = new Map();
   let nextId = 0, closed = false, introPending = true;
+  let subscribed = false, subscribing = false, scanning = false, scanPending = false, sawWindow = false;
   let current = appearance.defaults, removed = false;
+  // 旧常驻版会把不认识的发射效果视为整个偏好文件损坏。单次试用时仅在内存里切换新增效果。
+  const legacyPreview = !locked && __dirname !== base && newer('1.5.2', helperVersion());
+  let previewEffect;
   const flightLog = firstSendLog();
   const styled = 'Codex PID ' + app.pid + ' 已接收流光样式。' +
     (flightLog && __dirname !== base ? '已开启本次首发采样。' : '');
+
+  // 订阅、窗口查询和各个页面独立退避。只重试尚未完成的步骤，不依赖启动器的 IPC。
+  function retry(key, run) {
+    const previous = retries.get(key);
+    if (closed || removed || previous?.timer) return;
+    const delay = Math.min(30000, (previous?.delay ?? 250) * 2);
+    const task = { delay };
+    task.timer = setTimeout(() => {
+      task.timer = null;
+      if (!closed && !removed && retries.get(key) === task) void run();
+    }, delay).unref();
+    retries.set(key, task);
+  }
+  function recovered(key) {
+    clearTimeout(retries.get(key)?.timer);
+    retries.delete(key);
+  }
+  function stopRetries() {
+    clearTimeout(reloadDeadline);
+    failedTargets.clear();
+    for (const task of retries.values()) clearTimeout(task.timer);
+    retries.clear();
+  }
+  function retryPage(sid, state) {
+    if (sessions.get(sid) === state) retry(state, () => apply(sid));
+  }
   function updateInterface() {
     if (closed || removed) return;
     const version = committedVersion();
@@ -264,16 +296,23 @@ function runSession(name) {
   }
   function requestUpgrade(sid, state) {
     if (closed || removed || !state.controller || (!state.reload && state.ui === latest)) return;
+    const objectId = state.controller;
+    const retryReload = () => {
+      if (state.controller === objectId && state.reload === ticket) retryPage(sid, state);
+    };
     void request('Runtime.callFunctionOn', {
-      objectId:state.controller, functionDeclaration:'function (info) { this.requestUpgrade(info); }',
+      objectId, functionDeclaration:'function (info) { this.requestUpgrade(info); }',
       arguments:[{ value:{ current:state.ui.version, ready:latest.version } }], silent:true
-    }, sid).catch(() => {});
+    }, sid).then(result => {
+      if (result.exceptionDetails) retryReload();
+    }, retryReload);
   }
   function setAppearance(settings, source) {
     if (closed || removed) return;
+    if (previewEffect) settings = { ...settings, sendEffect:previewEffect };
     if (!appearance.differs(settings, current)) return;
-    // 同步其他窗口已打开的面板。仅速度变化时无需重写样式表。
-    const changed = appearance.differs(settings, { ...current, speed:settings.speed });
+    // 速度和对话加载效果由控件直接同步，不必为它们逐窗查询页面和生成样式表。
+    const changed = appearance.styleDiffers(settings, current);
     current = settings;
     for (const [sid, { controller }] of sessions) {
       if (sid === source || !controller) continue;
@@ -288,54 +327,83 @@ function runSession(name) {
     if (source) return apply(source);
   }
   // 只接受发给此进程的新请求，旧控件迟到的挂载消息不能确认新请求。
-  let controlsMounted = false;
+  let sessionStatus;
   let ticket = require('node:crypto').randomUUID();
-  function receipt(status, initial = false) {
+  function receipt(status, expected = ticket) {
     if (removed || !app.pid || (closed && status !== 'closed')) return;
     try {
-      if (!initial) {
+      if (expected) {
         const previous = controls.readReload();
-        if (previous?.pid !== app.pid || (status !== 'closed' && previous.ticket !== ticket) || previous.status === status) return;
+        if (previous?.pid !== app.pid || (status !== 'closed' && previous.ticket !== expected)) return;
+        if (previous.status === status) return true;
       }
       controls.writeReload(app.pid, ticket, status);
+      return true;
     } catch { /* 未安装常驻的单次启动仍能使用样式。 */ }
   }
   // 在已有连接中重发本次会话的样式和控件。已打开的浮层沿用空闲交接逻辑。
   function checkReload() {
     if (closed || removed) return;
     const action = controls.readReload();
-    if (!action || action.pid !== app.pid || action.status !== 'request' ||
-        action.ticket === ticket || Date.now() - action.time > toolbarTimeoutMs) return;
+    if (!action || action.pid !== app.pid || action.status !== 'request' || action.ticket === ticket) return;
+    if (Date.now() - action.time > toolbarTimeoutMs) {
+      // 会话休眠时可能错过整次请求。只恢复原编号的真实状态，不替过期请求确认成功。
+      if (sessionStatus && sessionStatus !== 'request') receipt(sessionStatus, action.ticket);
+      return;
+    }
     ticket = action.ticket;
-    controlsMounted = false;
+    sessionStatus = 'request';
+    clearTimeout(reloadDeadline);
+    reloadDeadline = setTimeout(() => {
+      // 请求方已结束等待。仍按当前请求编号记录真实进度，后台恢复可以继续。
+      if (ticket !== action.ticket || sessionStatus !== 'request') return;
+      sessionStatus = null;
+      syncEntry();
+    }, toolbarTimeoutMs).unref();
     for (const [sid, state] of sessions) {
       if (state.controller) {
         state.reload = ticket;
         requestUpgrade(sid, state);
       } else if (state.ready && !state.loading && !state.toolbar) {
-        state.retries = 0;
+        recovered(state);
         state.text = null;
         void apply(sid);
       }
     }
-    // 首次发现窗口失败时，也通过原连接重新查询。connect 会跳过已连接的窗口。
-    void discover().then(() => request('Target.getTargets', { filter:[{ type:'page' }] }))
-      .then(({ targetInfos }) => targetInfos.forEach(target => void connect(target))).catch(() => {});
+    // 订阅和查询相互独立，即使订阅的回复迟到，也能找回已打开的窗口。
+    void subscribeToWindows();
+    void findWindows();
   }
   // 同一客户端的窗口共用回执。最后一个可见入口消失时撤销旧的成功状态。
   function syncEntry() {
     if (closed || removed) return;
-    const shown = Array.from(sessions.values()).some(state => state.mountTicket === ticket && state.shown);
-    if (shown) receipt('mounted');
-    else if (controlsMounted) receipt('connected');
-    controlsMounted = shown;
+    const windows = Array.from(sessions.values());
+    const ready = state => state.mountTicket === ticket && state.controller && state.sheet && state.text;
+    const shown = windows.some(state => ready(state) && state.entry === 'mounted');
+    const hidden = windows.length && windows.every(state => ready(state) && state.entry === 'hidden');
+    const status = shown ? 'mounted' : hidden ? 'hidden' :
+      windows.some(state => state.sheet && state.text) ? 'styled' : 'connected';
+    // 手动重载时，旧控件不能确认新请求，也不能提前清除 request 标记。
+    if (status !== sessionStatus && (sessionStatus !== 'request' || shown || hidden) && receipt(status)) {
+      clearTimeout(reloadDeadline);
+      sessionStatus = status;
+    }
+    if (shown) {
+      notify({ message: styled + '右上角流光入口已就绪。' });
+    } else if (hidden) {
+      notify({ message: styled + '窗口已隐藏，待显示后确认右上角入口。' });
+    }
   }
-  receipt('connected', true);
+  if (receipt('connected', null)) {
+    sessionStatus = 'connected';
+    if (locked) app.once('spawn', () => notify({ message:'Codex PID ' + app.pid + ' 已启动，正在加载流光。' }));
+  }
   const stopWatching = observeInstallation(setAppearance, deactivate, updateInterface, name, checkReload);
 
   function close() {
     if (closed) return;
     closed = true;
+    stopRetries();
     receipt('closed');
     stopWatching();
     notify({ error: '样式连接已结束。请确认旧客户端已完全退出，并检查当前版本是否支持调试管道。' });
@@ -365,6 +433,16 @@ function runSession(name) {
       const id = ++nextId;
       const timeout = waitForClick ? null : setTimeout(() => {
         pending.delete(id);
+        // 超时不会取消客户端已经收到的操作，回收迟到的连接和未交接的控件。
+        if (method === 'Target.attachToTarget' || method === 'Runtime.evaluate') {
+          const expiry = setTimeout(() => pending.delete(id), 60000).unref();
+          pending.set(id, reply => {
+            clearTimeout(expiry);
+            const result = reply?.result;
+            if (result?.sessionId && !sessions.has(result.sessionId)) void detach(result.sessionId);
+            if (result?.result?.objectId) void disposeController(sessionId, result.result.objectId);
+          });
+        }
         reject(new Error('timeout'));
       }, 10000);
       timeout?.unref();
@@ -374,6 +452,7 @@ function runSession(name) {
         else resolve(reply.result);
       };
       receive.waitForClick = waitForClick;
+      receive.sessionId = sessionId;
       pending.set(id, receive);
       output.write(JSON.stringify({ id, method, params, sessionId }) + '\0');
     });
@@ -384,6 +463,7 @@ function runSession(name) {
     if (closed || removed) return;
     removed = true;
     stopWatching();
+    stopRetries();
     clearTimeout(fallbackReport);
     notify({ message: '流光已移除，当前 Codex 窗口已保留。' });
     void request('Target.setDiscoverTargets', { discover: false }).catch(() => {});
@@ -404,8 +484,8 @@ function runSession(name) {
       await request('CSS.setStyleSheetText', { styleSheetId: state.sheet, text: '' }, sid).catch(() => {});
     }
     await dispose;
-    sessions.delete(sid);
-    await request('Target.detachFromTarget', { sessionId: sid }).catch(() => {});
+    forgetPage(sid, state);
+    await detach(sid);
   }
 
   const isApp = url => typeof url === 'string' && url.startsWith('app://-/');
@@ -465,19 +545,22 @@ function runSession(name) {
   // 只接收本机浮层的固定操作，不把文件、命令或调试接口暴露给页面。
   async function toolbarAction(event, sid) {
     if (removed) return { removed: true };
-    const version = sessions.get(sid).ui.version;
+    const state = sessions.get(sid);
+    const version = state.ui.version;
     switch (event?.kind) {
       case 'flightStats':
         flightLog?.record(event.stats);
         return {};
+      case 'startupVisibility':
+        state.entry = event.hidden === true ? 'hidden' : null;
+        if (state.text && !state.reload) recovered(state);
+        syncEntry();
+        return {};
       case 'visibility':
       case 'mounted': {
-        const state = sessions.get(sid);
-        state.shown = event.kind === 'mounted' || event.shown === true;
-        if (state.mountTicket === ticket) {
-          syncEntry();
-          if (state.shown) notify({ message: styled + '右上角流光入口已就绪。' });
-        }
+        state.entry = event.kind === 'mounted' || event.shown === true ? 'mounted' : null;
+        if (state.text && !state.reload) recovered(state);
+        if (state.mountTicket === ticket) syncEntry();
         if (event.kind === 'visibility') return {};
         return { settings: current, release: sessionRelease(version) };
       }
@@ -485,7 +568,6 @@ function runSession(name) {
         return { settings: current, release: sessionRelease(version), ...paletteState() };
       case 'checkVersion':
       case 'installVersion': {
-        const state = sessions.get(sid);
         if (!Number.isSafeInteger(event.token)) throw new Error('版本检查请求无效。');
         const action = event.kind === 'installVersion' ? installVersion : checkVersion;
         void action(sid, state, state.controller, event.token, event.version).catch(() => {});
@@ -494,9 +576,13 @@ function runSession(name) {
       case 'palette':
         return { result: controls.changePalette(event.action) };
       case 'save': {
-        const settings = controls.saveAppearance(event.settings, event.fields);
+        const changeEffect = legacyPreview && event.fields?.includes('sendEffect');
+        const temporary = changeEffect && ['portal', 'pounce'].includes(event.settings.sendEffect);
+        const fields = temporary ? event.fields.filter(key => key !== 'sendEffect') : event.fields;
+        const settings = temporary && !fields.length ? current : controls.saveAppearance(event.settings, fields);
+        if (changeEffect) previewEffect = temporary ? event.settings.sendEffect : undefined;
         await setAppearance(settings, sid);
-        return { settings:current };
+        return { settings:current, temporary };
       }
       case 'status': {
         // 详细诊断只留给安装工具，浮层只展示对下次打开的影响。
@@ -514,7 +600,7 @@ function runSession(name) {
     const objectId = state.controller;
     if (!objectId) return;
     state.controller = null;
-    state.shown = false;
+    state.entry = null;
     syncEntry();
     await disposeController(sid, objectId);
   }
@@ -533,9 +619,11 @@ function runSession(name) {
       const animated = current.mode === 'animated';
       // 写入超时时也要允许恢复原样式，不能把上一次确认的内容当作当前内容。
       state.text = null;
-      state.writing = request('CSS.setStyleSheetText', { styleSheetId:state.sheet, text }, sid);
+      const sheet = state.sheet;
+      if (!sheet) return false;
+      state.writing = request('CSS.setStyleSheetText', { styleSheetId:sheet, text }, sid);
       await state.writing;
-      if (state.loading !== key) return false;
+      if (removed || sessions.get(sid) !== state || state.loading !== key || state.sheet !== sheet) return false;
       state.text = text;
       // 外部改设置时，整张样式表的替换不会引发 DOM 变更。仅在动效开关改变时
       // 通知现有窗口，窗口自行读取当下生效的样式，以免较早的回复覆盖浮层预览。
@@ -572,7 +660,7 @@ function runSession(name) {
       if (!live()) return void disposeController(sid, result.objectId);
       state.controller = result.objectId;
       state.ui = candidate;
-      state.shown = false;
+      state.entry = null;
       state.mountTicket = reload || ticket;
       syncEntry();
       if (state.reload === reload) state.reload = null;
@@ -583,14 +671,20 @@ function runSession(name) {
     } finally {
       if (state.loading === key) {
         try { await writeStyle(sid, state, key, state.ui); }
-        finally { if (state.loading === key) state.loading = null; }
+        finally {
+          if (state.loading === key) {
+            state.loading = null;
+            if (!state.text || state.reload) retryPage(sid, state);
+            syncEntry();
+          }
+        }
       }
     }
   }
 
   // 每个主文档只挂一个独立的工具栏控件。等待用户点击时没有定时器或轮询。
   async function attachToolbar(sid, state, frameId, key) {
-    if (removed || state.toolbar === key) return;
+    if (closed || removed || sessions.get(sid) !== state || state.toolbar === key) return;
     state.toolbar = key;
     const live = () => !closed && !removed && sessions.get(sid) === state && state.frame === key && state.toolbar === key;
     try {
@@ -609,7 +703,7 @@ function runSession(name) {
       state.mountTicket = ticket;
       state.reload = null;
       requestUpgrade(sid, state);
-      const initialReply = () => ({ speed:current.speed, flightSamples:flightLog?.limit, flightUntil:flightLog?.until });
+      const initialReply = () => ({ settings:current, flightSamples:flightLog?.limit, flightUntil:flightLog?.until });
       let reply = initialReply();
       const receive = 'function (reply) { return this.next(reply); }';
       let handler = receive;
@@ -639,88 +733,115 @@ function runSession(name) {
       await removeToolbar(sid, state);
       if (!live()) return;
       state.toolbar = null;
-      if ((state.retries = (state.retries || 0) + 1) <= 2) {
-        setTimeout(() => {
-          if (sessions.get(sid) === state && state.frame === key) void attachToolbar(sid, state, frameId, key);
-        }, 900).unref();
-      }
+      retryPage(sid, state);
     }
   }
 
-  async function apply(sid, attempt = 0) {
+  async function apply(sid) {
     const state = sessions.get(sid);
-    if (removed || !state?.ready) return;
+    if (closed || removed || !state?.ready) return;
     try {
       const { frameTree } = await request('Page.getFrameTree', {}, sid);
       const { id, loaderId, url } = frameTree.frame;
-      if (removed || !isApp(url) || !sessions.has(sid)) return;
+      if (removed || sessions.get(sid) !== state) return;
+      if (!isApp(url)) {
+        if (!state.frame) retryPage(sid, state);
+        return;
+      }
       const key = id + '/' + loaderId;
-      if (state.loading === key || (state.frame === key &&
-          state.text === appearance.stylesheet(state.ui.css, current))) return;
+      if (state.loading === key) return;
       state.loading = key;
       try {
-        // 同一文档只建一张样式表。快速连续保存时，串行写入最后一次选择。
+        // 只有换页才重置控件。样式表单独失效时保留已挂载的圆环和当前编辑。
         if (state.frame !== key) {
-          const { styleSheetId } = await request('CSS.createStyleSheet', { frameId: id, force: true }, sid);
-          if (removed || state.loading !== key || !sessions.has(sid)) return;
+          recovered(state);
           state.frame = key;
           state.ui = active;
-          state.sheet = styleSheetId;
+          state.sheet = null;
           state.text = null;
-          state.retries = 0;
           state.controller = null;
-          state.shown = false;
+          state.toolbar = null;
+          state.entry = null;
           syncEntry();
         }
+        if (!state.sheet) {
+          const { styleSheetId } = await request('CSS.createStyleSheet', { frameId: id, force: true }, sid);
+          if (removed || state.loading !== key || sessions.get(sid) !== state) return;
+          state.sheet = styleSheetId;
+        }
+        // writeStyle 会复用相同样式，仍要检查上次失败的工具栏是否需要补挂。
         if (!await writeStyle(sid, state, key, state.ui)) return;
+        if (removed || sessions.get(sid) !== state || state.loading !== key) return;
+        if (state.entry && !state.reload) recovered(state);
+        syncEntry();
         if (!frameTree.frame.parentId) void attachToolbar(sid, state, id, key);
         // 标题栏略晚于页面加载。入口迟到或当前页面没有标题栏时，仅确认已收到样式。
-        if (!reported && !fallbackReport) {
-          if (process.connected) process.send({ stage:'styled' }, () => {});
+        if (process.connected && !reported && !fallbackReport) {
+          process.send({ stage:'styled' }, () => {});
           fallbackReport = setTimeout(() => notify({ message: styled + '启动时未确认右上角入口。' }), toolbarTimeoutMs);
         }
       } finally {
         if (state.loading === key) {
           state.loading = null;
-          if (state.upgradePending) {
+          if (!state.text) {
+            // 即使圆环还在，写入失败时也不能沿用上次的加载成功回执。
+            syncEntry();
+            retryPage(sid, state);
+          } else if (state.upgradePending || state.reload) {
             state.upgradePending = false;
             requestUpgrade(sid, state);
           }
         }
       }
     } catch {
-      // 导航可能让当前样式表失效。稍后重试，下一次加载也会独立触发。
-      if (!removed && sessions.has(sid) && attempt < 2) {
-        setTimeout(() => apply(sid, attempt + 1), 500 * (attempt + 1)).unref();
-      }
+      retryPage(sid, state);
     }
   }
 
-  async function connect({ type, url, targetId }) {
-    if (removed || type !== 'page' || !isApp(url) || attached.has(targetId)) return;
-    attached.add(targetId);
+  function detach(sid) {
+    return request('Target.detachFromTarget', { sessionId:sid }).catch(() => {});
+  }
+  function forgetPage(sid, state) {
+    if (!state || sessions.get(sid) !== state) return;
+    sessions.delete(sid);
+    if (attached.get(state.targetId) === state) attached.delete(state.targetId);
+    recovered(state);
+    // next() 是长等待。页面断开后不会再有可用的控件回复。
+    for (const [id, receive] of pending) {
+      if (receive.sessionId !== sid) continue;
+      pending.delete(id);
+      receive(null);
+    }
+    syncEntry();
+  }
+  const isWindow = target => target.type === 'page' && isApp(target.url);
+  async function connect(target) {
+    const { targetId } = target;
+    if (closed || removed || !isWindow(target) || attached.has(targetId)) return;
+    const state = { targetId, ready:false };
+    attached.set(targetId, state);
+    const live = () => !closed && !removed && attached.get(targetId) === state;
     let sid;
     try {
       const result = await request('Target.attachToTarget', { targetId, flatten: true });
       sid = result.sessionId;
-      if (removed) {
-        await request('Target.detachFromTarget', { sessionId: sid }).catch(() => {});
-        return;
-      }
-      const state = { targetId, ready: false };
+      if (!live()) return void detach(sid);
       sessions.set(sid, state);
       for (const method of ['Page.enable', 'DOM.enable', 'CSS.enable']) {
         await request(method, {}, sid);
-        if (removed) return;
+        if (!live()) return;
       }
-      state.ready = true;
+      state.ready = sawWindow = true;
       void apply(sid);
     } catch {
+      if (!live()) return;
+      // 主动解绑也会触发窗口信息变化，失败的窗口交给退避查询，避免立刻反复连接。
+      failedTargets.add(targetId);
       if (sid) {
-        sessions.delete(sid);
-        await request('Target.detachFromTarget', { sessionId: sid }).catch(() => {});
-      }
-      attached.delete(targetId);
+        forgetPage(sid, state);
+        void detach(sid);
+      } else attached.delete(targetId);
+      retryScan();
     }
   }
 
@@ -731,20 +852,28 @@ function runSession(name) {
       pending.delete(id);
       if (reply) reply(message);
     } else if (method === 'Target.targetCreated' || method === 'Target.targetInfoChanged') {
-      void connect(params.targetInfo);
-    } else if (method === 'Page.loadEventFired') {
+      if (!failedTargets.has(params.targetInfo.targetId)) void connect(params.targetInfo);
+    } else if (method === 'Page.loadEventFired' ||
+        (method === 'Page.frameNavigated' && !params.frame.parentId && isApp(params.frame.url))) {
       void apply(sessionId);
+    } else if (method === 'CSS.styleSheetRemoved') {
+      const state = sessions.get(sessionId);
+      if (state?.sheet && state.sheet === params.styleSheetId) {
+        state.sheet = state.text = null;
+        syncEntry();
+        retryPage(sessionId, state);
+      }
     } else if (method === 'Target.detachedFromTarget') {
       const old = sessions.get(params.sessionId);
-      if (old) attached.delete(old.targetId);
-      sessions.delete(params.sessionId);
-      syncEntry();
+      if (!old) return;
+      forgetPage(params.sessionId, old);
+      retryScan();
     } else if (method === 'Target.targetDestroyed') {
+      failedTargets.delete(params.targetId);
       attached.delete(params.targetId);
       for (const [sid, state] of sessions) {
-        if (state.targetId === params.targetId) sessions.delete(sid);
+        if (state.targetId === params.targetId) forgetPage(sid, state);
       }
-      syncEntry();
     }
   }
 
@@ -763,8 +892,42 @@ function runSession(name) {
       }
     }
   });
-  function discover() {
-    return request('Target.setDiscoverTargets', { discover: true, filter: [{ type: 'page' }] });
+  // 查询已打开的页面不依赖订阅成功。收到通知和查询结果时，connect 按窗口去重。
+  function retryScan() {
+    // 查询期间其他窗口也可能断开，不能用旧快照取消新请求。
+    if (scanning) scanPending = true;
+    else retry('scan', findWindows);
   }
-  discover().catch(() => notify({ error: '当前客户端未确认窗口发现请求，请检查版本兼容性。' }));
+  async function findWindows() {
+    if (closed || removed) return;
+    if (scanning) return retryScan();
+    scanning = true;
+    scanPending = false;
+    try {
+      const { targetInfos } = await request('Target.getTargets', { filter:[{ type:'page' }] });
+      const windows = targetInfos.filter(isWindow);
+      failedTargets.clear();
+      await Promise.all(windows.map(connect));
+      // 首个窗口就绪后，用户关闭所有窗口时只等下一次窗口事件。
+      if (!scanPending && subscribed && sawWindow && windows.every(target => attached.get(target.targetId)?.ready))
+        return recovered('scan');
+    } catch { /* 客户端还未就绪，继续通过现有管道查询。 */ }
+    finally { scanning = false; }
+    retry('scan', findWindows);
+  }
+  async function subscribeToWindows() {
+    if (closed || removed || subscribing) return;
+    subscribing = true;
+    try {
+      await request('Target.setDiscoverTargets', { discover:true, filter:[{ type:'page' }] });
+      subscribed = true;
+      recovered('subscribe');
+    } catch {
+      subscribed = false;
+      retry('subscribe', subscribeToWindows);
+      retryScan();
+    } finally { subscribing = false; }
+  }
+  void subscribeToWindows();
+  void findWindows();
 }

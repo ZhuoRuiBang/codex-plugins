@@ -31,10 +31,10 @@ plugin_version=''
 plist="$agents/$label.plist"
 runtime=(watch.js launch.zsh startup.cjs glow.cjs resident.zsh
          appearance.js preferences.cjs controls.cjs release.cjs
-         effects.cjs intro.js composer-glow.css flow.css flow.js charge.css charge.js beam.js flight.js send.js
+         effects.cjs intro.js composer-glow.css flow.css flow.js loading.css loading.js charge.css charge.js beam.js trails.js pounce.js hybrid.js flight.js send.js
          toolbar.js toolbar.css panel.js palettes.js palettes.css curve.js curve.css)
-legacy="$base/启动流光.command"
-managed_files=("${legacy:t}" ready.pid 状态.txt .glow-reload 外观.json 外圈.json 发射.json 自定义配色.json .plugin-paused .plugin-owner .ui-ready "${runtime[@]}")
+legacy_files=(启动流光.command)
+managed_files=("${legacy_files[@]}" ready.pid 状态.txt .glow-reload 外观.json 外圈.json 发射.json 对话加载.json 自定义配色.json .plugin-paused .plugin-owner .ui-ready "${runtime[@]}")
 ready="$base/ready.pid"
 stateFile="$base/状态.txt"
 owned_file() { [[ -f "$1" && ! -L "$1" && -O "$1" ]]; }
@@ -70,6 +70,13 @@ bound=0
 if owned_file "$binding"; then
   [[ "$(<"$binding")" == "$plugin_id "<->.<->.<-> ]] || fail '插件归属不明，已保留本机设置。'
   bound=1
+fi
+# 仅部分旧安装包含灵动磁。先核对旧版实际加载的资源，避免删除用户的同名文件。
+if [[ $action == (plugin-enable|plugin-cleanup) ]] && (( installed && bound )) &&
+   owned_file "$base/magnet.js" && owned_file "$base/effects.cjs" &&
+   /usr/bin/grep -Fq "'magnet.js'" "$base/effects.cjs"; then
+  legacy_files+=(magnet.js)
+  managed_files+=(magnet.js)
 fi
 if owned_file "$paused"; then
   [[ "$(<"$paused")" == "$plugin_id" && $bound == 1 ]] || fail '暂停标记异常，已保留文件。'
@@ -290,15 +297,16 @@ finish() {
 trap 'finish $?' EXIT
 trap 'exit 1' INT HUP TERM
 
-# 旧入口在新版监听就绪前仍可用于回滚，仅在确认成功后清理同一安装器的文件。
-retire_legacy_launcher() {
+# 仅在新版监听就绪后清理旧资源。提交中断时与运行文件一起恢复。
+retire_legacy_file() {
+  local legacy="$base/$1"
   (( installed )) || return 0
   [[ -e "$legacy" || -L "$legacy" ]] || return 0
   [[ -d "$base" && ! -L "$base" && -O "$base" && ${base:A} == "$base" ]] &&
-    owns_installation && owned_file "$legacy" || fail '旧启动入口归属已变更，已停止清理。'
+    owns_installation && owned_file "$legacy" || fail "旧文件归属已变更，已停止清理。$1"
   cp -p "$legacy" "$stage/old/${legacy:t}"
   changed+=("$legacy")
-  unlink "$legacy" || fail '无法移除旧启动入口。'
+  unlink "$legacy" || fail "无法移除旧文件。$1"
 }
 
 cat >"$new" <<'PLIST'
@@ -341,7 +349,8 @@ done
 # .plugin-owner 在换文件时就会变更。只在监听器确认就绪、回滚点全部通过后通知窗口。
 commit_ui() {
   print -r -- "$plugin_version" > "$stage/new/.ui-ready"
-  retire_legacy_launcher
+  local file
+  for file in "${legacy_files[@]}"; do retire_legacy_file "$file"; done
   if (( ! sync_only )) && owned_file "$paused"; then
     cp -p "$paused" "$stage/old/${paused:t}"
     changed+=("$paused")

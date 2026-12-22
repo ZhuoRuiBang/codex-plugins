@@ -3,6 +3,10 @@
 // 在应用主文档的独立环境里运行。按钮、浮层和动效随会话一并清理。
 module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
   if (window !== window.top || !location.href.startsWith('app://-/')) return null;
+  // 管道会话重连时，同一隔离环境里可能还留着已经失联的按钮和监听器。
+  // 热更新由 replace 在新控件初始化成功后交接，不能提前移除。
+  const owner = Symbol.for('ComposerGlowControls.owner');
+  if (!replacing) globalThis[owner]?.dispose();
   const tag = 'data-composer-glow-tool';
   const previous = document.querySelector('[' + tag + ']');
   if (previous && previous !== replacing) return null;
@@ -69,6 +73,16 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
   function setSpeed(speed) {
     syncAppearance({ ...saved, speed });
   }
+  function setDraft(next, local = false) {
+    // 速度和加载效果由各自的绘制模块接收，不需要替换文档样式表。
+    const restyle = appearance.styleDiffers(draft, next);
+    draft = next;
+    if (restyle && (local || (preview && document.adoptedStyleSheets.includes(preview)))) showDraft();
+    else {
+      flow.setSpeed(draft.speed);
+      loading.update(draft);
+    }
+  }
   function syncAppearance(settings) {
     if (stopped) return;
     // 其他窗口或对话改了设置。只保留本窗口正在编辑、等待保存的字段。
@@ -76,10 +90,7 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
     const merged = { ...saved };
     for (const key of pending?.fields || []) merged[key] = draft[key];
     for (const key of edited) merged[key] = draft[key];
-    const restyle = appearance.differs(draft, { ...merged, speed:draft.speed });
-    draft = merged;
-    if (restyle && preview && document.adoptedStyleSheets.includes(preview)) showDraft();
-    else flow.setSpeed(draft.speed);
+    setDraft(merged);
     if (mounted) render();
   }
   let pair = null, paletteRequest = null;
@@ -97,23 +108,33 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
     });
   }
   function clearPreview() {
-    flow.setSpeed(saved.speed);
-    if (preview && document.adoptedStyleSheets.includes(preview))
+    if (preview && document.adoptedStyleSheets.includes(preview)) {
       document.adoptedStyleSheets = document.adoptedStyleSheets.filter(sheet => sheet !== preview);
-    if (!stopped) sending.refresh();
+      if (!stopped) sending.refresh();
+    }
+    if (!stopped) {
+      flow.setSpeed(saved.speed);
+      loading.update(saved);
+    }
   }
   function showDraft() {
     flow.setSpeed(draft.speed);
     preview ??= new CSSStyleSheet();
-    const vars = appearance.variables(pair ? { ...draft, ...pair } : draft);
-    const rules = appearance.variableNames.map(name => {
+    const value = pair ? { ...draft, ...pair } : draft;
+    const vars = appearance.variables(value);
+    const rule = name => {
       const key = '--cg-' + name;
       return key + ':' + (vars[key] || 'initial') + ' !important;';
-    });
-    preview.replaceSync('[data-composer-surface-variant],.cg-window-frame{' + rules.join('') + '}');
+    };
+    // 只给装饰层换色，避免整段对话继承预览变量。动效开关须让系统和客户端的减弱动效优先。
+    preview.replaceSync('[data-composer-surface-variant],.cg-window-frame{' + appearance.variableNames.map(rule).join('') + '}' +
+      '.cg-opening{' + ['a','b','display'].map(rule).join('') + '}' +
+      '@media (prefers-reduced-motion:no-preference) and (update:fast){' +
+      ':root:not([data-reduced-motion="true"]) .cg-opening{' + rule('still') + '}}');
     if (!document.adoptedStyleSheets.includes(preview))
       document.adoptedStyleSheets = [...document.adoptedStyleSheets, preview];
     sending.refresh();
+    loading.update(value);
   }
 
   let saved = appearance.defaults, draft = saved;
@@ -181,13 +202,10 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
     if (stopped || busy || (!isOpen() && !confirmed)) return;
     const value = appearance.validate({ ...draft, ...change });
     if (!differs(value)) return;
-    draft = value;
     const fields = Object.keys(change);
     for (const key of fields) edited.add(key);
     controls.alert.textContent = '';
-    // 拖动曲线只更新光点的关键帧，避免反复替换文档样式表。
-    if (fields.length === 1 && fields[0] === 'speed') flow.setSpeed(draft.speed);
-    else showDraft();
+    setDraft(value, true);
     clearTimeout(saveTimer);
     if (continuous) {
       saveTimer = setTimeout(flush, 220);
@@ -241,16 +259,21 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
       deliver = resolve;
       busy = false;
       if (!mounted) {
+        // 隐藏回执往返期间窗口可能已恢复。沿用初始化时的设置和监听器。
+        if (last?.kind === 'startupVisibility') {
+          visibility();
+          return offerUpgrade();
+        }
         flightSamples = reply.flightSamples || 0;
         flightUntil = reply.flightUntil || 0;
-        setSpeed(reply.speed);
+        syncAppearance(reply.settings);
         // 初始化与收到第一次回复之间，其他窗口也可能切换模式。
         sending.refresh();
         // 连接端明确开始接收操作后才挂载，避免初始化中途卸载留下孤立的按钮。
         window.addEventListener('resize', schedule);
         window.addEventListener('focus', schedule);
         document.addEventListener('visibilitychange', visibility);
-        schedule();
+        visibility();
         offerUpgrade();
         return;
       }
@@ -287,13 +310,12 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
           saved = appearance.validate(reply.settings);
           const merged = { ...saved };
           for (const key of edited) merged[key] = draft[key];
-          draft = merged;
-          if (edited.size) showDraft();
-          message = '已保存';
+          setDraft(merged);
+          message = reply.temporary ? '发射效果仅本次生效' : '已保存';
         } else if (edited.size) {
           for (const key of last.fields) edited.add(key);
         } else {
-          draft = saved;
+          setDraft(saved);
           controls.alert.textContent = '未能保存，已恢复上次设置。请重新调整。';
           refreshQueued = false;
         }
@@ -370,7 +392,7 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
     '[data-app-shell-header-slot="end"] .inline-flex.gap-toolbar-action,' +
     '[data-app-shell-main-titlebar] > .ms-auto.flex.items-center,' +
     '[data-app-shell-floating-page-actions][data-app-shell-focus-area="main"]';
-  let tick = 0, retry = 0, backoff = 150, retries = 0;
+  let tick = 0, retry = 0, backoff = 150;
   let lastShown = false, shown = false;
   // 沿用设置通道，在一次操作结束后补发最新状态，不覆盖正在保存的草稿。
   function reportVisibility() {
@@ -384,13 +406,11 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
       clearTimeout(retry);
       retry = 0;
       backoff = 150;
-      retries = 0;
-    } else if (!retry && retries < 14) {
+    } else if (!retry) {
       // 标题栏可能只变了布局，或在另一个容器中出现。入口可见后立即停止重查。
       retry = setTimeout(() => {
         retry = 0;
-        retries++;
-        backoff = Math.min(backoff * 2, 3000);
+        backoff = Math.min(backoff * 2, 30000);
         schedule();
       }, backoff);
     }
@@ -406,18 +426,23 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
     if (!stopped && !document.hidden && !tick) tick = requestAnimationFrame(align);
   }
   const observer = new MutationObserver(records => {
-    // 发射画布和绕边层直接挂在 body，增删它们无需在下一帧重新查找标题栏。
+    // 窗口的发射画布和消息里的绕边层都不影响标题栏位置。
     for (const record of records) {
-      if (record.target === document.body && record.type === 'childList' &&
+      if (record.type === 'childList' &&
           [...record.addedNodes, ...record.removedNodes].every(el => el.matches?.('.cg-flight,.cg-message-pass'))) continue;
       return schedule();
     }
   });
   const resize = new ResizeObserver(schedule);
-  let watched;
+  let watched, startupHidden = false;
   function visibility() {
+    // 定位入口前也要报告隐藏状态。回执还在途中时，next 会再核对一次。
+    if (!mounted && deliver && startupHidden !== document.hidden) {
+      startupHidden = document.hidden;
+      submit({ kind:'startupVisibility', hidden:startupHidden });
+    }
     // 隐藏期间保留设置和消息通道，只暂停标题栏定位。返回时重新找当前页的入口。
-    if (!document.hidden) { retries = 0; return schedule(); }
+    if (!document.hidden) { backoff = 150; return schedule(); }
     clearTimeout(retry);
     retry = 0;
     cancelAnimationFrame(tick);
@@ -502,7 +527,9 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
   function dispose() {
     if (stopped) return;
     stopped = true;
+    if (globalThis[owner]?.dispose === dispose) delete globalThis[owner];
     intro?.abort();
+    loading.dispose();
     sending.dispose();
     flow.dispose();
     observer.disconnect();
@@ -524,7 +551,7 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
   }
   // 其他组件初始化成功后，再接管文档上的动效事件。
   const flow = watchGlowFlow(appearance, offerUpgrade);
-  let sending;
+  let sending, loading;
   try {
     sending = watchGlowSend(appearance, flow, document, {
       idle:offerUpgrade,
@@ -537,22 +564,30 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
         } };
       },
       renderer(mode) {
-        trigger.title = mode === 'worker' ? '流光管理 · 上次发送使用独立线程' : '流光管理 · 上次发送使用兼容模式';
+        const label = mode === 'hybrid' ? '混合绘制' : mode === 'worker' ? '独立线程' : '兼容模式';
+        trigger.title = '流光管理 · 上次发送使用' + label;
       },
       previewMotion() {
         if (preview && document.adoptedStyleSheets.includes(preview)) return draft.mode === 'animated';
       }
     });
-  } catch (error) { flow.dispose(); throw error; }
+    loading = watchGlowLoading();
+  } catch (error) {
+    sending?.dispose();
+    flow.dispose();
+    throw error;
+  }
   let intro;
   // 启动页的结构可能随客户端版本变化。动效不可用时保留原图标和输入框功能。
   try {
-    intro = startIntro?.({ ...appearance.defaults, onImpact:flow.showIntroBreath });
+    intro = startIntro?.({ ...appearance.defaults, onImpact:at => flow.showIntroBreath(undefined, at) });
   } catch {}
   function refreshMotion() {
     intro?.abort();
     flow.stopIntroBreath();
     sending.refresh();
   }
-  return { next, setSpeed, syncAppearance, refreshMotion, requestUpgrade, versionResult, replace, dispose };
+  const controller = { next, setSpeed, syncAppearance, refreshMotion, requestUpgrade, versionResult, replace, dispose };
+  globalThis[owner] = controller;
+  return controller;
 };

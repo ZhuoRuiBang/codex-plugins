@@ -1,11 +1,85 @@
 'use strict';
 
 // 预览和真实窗口共用同一段时间轴。客户端只能延长中间的扫光，不能截短汇聚或散开。
-const glowIntroRelease = 2050;
+const glowIntroGather = 1890;
+const glowIntroFlash = 160;
+const glowIntroRelease = glowIntroGather + glowIntroFlash;
 const glowIntroReveal = 260;
 const glowIntroImpact = 460; // 最早一批粒子在 40ms 后出发，飞行 420ms。
 const glowIntroEnd = 1150; // 最后一批粒子触边后再保留三分之一飞行时间的余光。
 const glowIntroDiameter = (width, height) => Math.max(56, Math.min(98, height * .168, width * .165));
+
+// 正式启动和预览 A 都走六笔齐绘。只在页面上采样一次，绘制线程无需访问 SVG。
+function glowIntroShape(d, mode = 'quick') {
+  const single = mode === 'single', quick = mode === 'quick';
+  const turn = Math.PI / 3;
+  function rotate(i, x, y) {
+    const c = Math.cos(i * turn), s = Math.sin(i * turn);
+    return [x * c - y * s, x * s + y * c];
+  }
+
+  // 一瓣由外弧、向内的折线和六边形的一条边组成。交点共用，笔尖能沿原路回转。
+  const rim = i => rotate(i, -4.88, -4.42);
+  const inner = i => rotate(i, -2.44, 2.44 / Math.sqrt(3));
+  const arc = i => ' C' + rotate(i, .71, -7.28) + ' ' + rotate(i, -.21, -7.706) +
+    ' ' + rotate(i, -1.246, -7.706) + ' C' + rotate(i, -3.16, -7.706) +
+    ' ' + rotate(i, -4.72, -6.25) + ' ' + rim(i);
+  const inward = i => ' L' + rotate(i, -4.88, -.3) + ' Q' + rotate(i, -4.88, 0) +
+    ' ' + rotate(i, -4.62, .15) + ' L' + inner(i);
+  const outward = i => ' L' + rotate(i, -4.62, .15) + ' Q' + rotate(i, -4.88, 0) +
+    ' ' + rotate(i, -4.88, -.3) + ' L' + rim(i);
+  const edge = i => ' L' + inner(i);
+  function continuous() {
+    // 从上方绕完外圈，再沿已有的弧换到下一对折线，最后在中心孔收笔。全程不抬笔。
+    let d = 'M' + rim(1);
+    for (const i of [0, 5, 4, 3, 2, 1]) d += arc(i);
+    for (const i of [1, 5, 3]) d += inward(i) + edge(i - 1) + outward(i - 1) + arc(i - 2);
+    d += inward(1);
+    for (const i of [2, 3, 4, 5, 0]) d += edge(i);
+    return d;
+  }
+
+  // 笔尖、拖尾和实笔都按弧长查同一份坐标。
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  function sample(d, density = 4) {
+    path.setAttribute('d', d);
+    const length = path.getTotalLength(), count = Math.ceil(length * density);
+    const points = Array.from({ length:count + 1 }, (_, i) => {
+      const { x, y } = path.getPointAtLength(length * i / count);
+      return { x, y };
+    });
+    return { length, count, points };
+  }
+  // A 从原来的飞入落点顺时针沿外弧行进。交织处沿短弧移笔，只在原笔画上留色。
+  function clockwise(i) {
+    const outer = sample('M' + rim(i + 1) + arc(i));
+    outer.points.reverse();
+    const fold = sample('M' + inner(i + 3) + outward(i + 3));
+    const inside = sample('M' + inner(i + 5) + edge(i + 6));
+    const cross = (j, x1, y1, x2, y2) => sample('M' + rim(j) + ' C' +
+      rotate(j, x1, y1) + ' ' + rotate(j, x2, y2) + ' ' + inner(j + 2));
+    const parts = [outer, cross(i + 1, -3.5, -4.6, -1.3, -2.07),
+      fold, cross(i + 3, -4.88, -5, -1.5, -3.68), inside];
+    const points = [], ink = [];
+    let length = 0;
+    for (const [j, part] of parts.entries()) {
+      length += part.length;
+      for (let k = j ? 1 : 0; k <= part.count; k++) {
+        points.push(part.points[k]);
+        ink.push(j % 2 === 0 || k === part.count);
+      }
+    }
+    return { length, count:points.length - 1, points, ink };
+  }
+  // 六笔齐绘的路径互为旋转。只采样、传输第一笔，其余五笔在绘制端展开。
+  const routes = quick ? [clockwise(1)] : single ? [sample(continuous())] : Array.from({ length:6 }, (_, n) => {
+    const i = -n;
+    return sample('M' + rim(i + 1) + arc(i) + inward(i) + edge(i - 1));
+  });
+  // 只有预览 B、C 使用笔尖延长线飞入，A 的粒子从窗口边缘沿三次曲线飞来。
+  const entry = quick ? null : sample('M16 -13 C8 -13 5.2 -6.42 1.92 -6.42 Q1.54 -6.42 1.3 -6.66', 8);
+  return { d:d || glowIntroLogoPath, mode, routes, entry };
+}
 
 function watchGlowIntro({ first, second, onImpact }) {
   const root = document.documentElement;
@@ -28,9 +102,10 @@ function watchGlowIntro({ first, second, onImpact }) {
   const { signal } = events;
   const stop = () => events.abort();
   const options = { signal, capture:true };
-  let canvas, path, player, worker, url, timeout, firstFrameTimeout, frame;
-  let view, theme, playing = false, advanced = false, painted = false;
-  let waiting = false, releasing = false, interactive = false;
+  let canvas, shape, player, worker, url, timeout, firstFrameTimeout, frame;
+  let view, theme, advanced = false, painted = false;
+  let startedAt, readyAt, release, hidden, queued = false;
+  let waiting = false, interactive = false, hit = false;
   const observer = new MutationObserver(schedule);
   function armTimeout(delay) {
     clearTimeout(timeout);
@@ -67,22 +142,32 @@ function watchGlowIntro({ first, second, onImpact }) {
         advanced = true;
         break;
       case 'waiting':
-        // 已经显示过完整的汇聚，撤下首帧占位色，后续底色只由画布控制。
+        // 汇聚完成后，底色只由画布控制。
         canvas.style.backgroundColor = '';
         waiting = true;
         schedule();
         break;
       case 'reveal':
+        // 后台恢复时旧画面可能还在，等绘制端确认底色已清除再放行点击。
         interactive = true;
+        canvas.style.backgroundColor = '';
         canvas.style.pointerEvents = 'none';
         break;
       case 'impact':
-        onImpact?.();
+        if (!hit) {
+          hit = true;
+          onImpact?.(startedAt + release + glowIntroImpact);
+        }
         break;
       case 'done':
         stop();
         break;
     }
+  }
+
+  function initialState() {
+    // 页面和绘制线程的 performance.now() 起点不同。
+    return { view, theme, hidden, release, startTime:performance.timeOrigin + startedAt };
   }
 
   function fallback() {
@@ -93,8 +178,8 @@ function watchGlowIntro({ first, second, onImpact }) {
       const local = canvas.cloneNode(false);
       canvas.replaceWith(local);
       canvas = local;
-      player = createGlowIntroPlayer(canvas, path, progress);
-      player.update({ view, theme, play:playing });
+      player = createGlowIntroPlayer(createGlowIntro(canvas, shape), progress);
+      player.update(initialState());
     } catch { stop(); }
   }
 
@@ -102,13 +187,7 @@ function watchGlowIntro({ first, second, onImpact }) {
     if (typeof Worker !== 'function' || typeof OffscreenCanvas !== 'function' ||
         !canvas.transferControlToOffscreen) return fallback();
     try {
-      const code = [
-        "'use strict';",
-        `const glowIntroRelease=${glowIntroRelease}, glowIntroReveal=${glowIntroReveal},
-          glowIntroImpact=${glowIntroImpact}, glowIntroEnd=${glowIntroEnd};`,
-        createGlowIntro, createGlowIntroPlayer, '(' + runGlowIntroWorker + ')();'
-      ].join('\n');
-      url = URL.createObjectURL(new Blob([code], { type:'text/javascript' }));
+      url = glowIntroWorkerURL(runGlowIntroWorker);
       const thread = worker = new Worker(url, { name:'ComposerGlowIntro' });
       thread.onmessage = ({ data }) => {
         if (worker === thread) progress(data);
@@ -119,13 +198,21 @@ function watchGlowIntro({ first, second, onImpact }) {
         fallback();
       };
       const surface = canvas.transferControlToOffscreen();
-      thread.postMessage({ canvas:surface, path, view, theme, play:playing }, [surface]);
+      thread.postMessage({ canvas:surface, shape, ...initialState() }, [surface]);
+      if (!hidden) firstFrameTimeout = setTimeout(stop, 1500);
     } catch { fallback(); }
   }
 
-  // 主线程只在客户端状态或窗口发生变化时同步，不参与逐帧计时和绘制。
+  // 隐藏窗口可能收不到帧回调，仍需及时记录主界面就绪的时间。
   function schedule() {
-    if (!signal.aborted && frame == null) frame = requestAnimationFrame(sync);
+    if (signal.aborted || frame != null || queued) return;
+    if (document.hidden) {
+      queued = true;
+      queueMicrotask(() => {
+        queued = false;
+        sync();
+      });
+    } else frame = requestAnimationFrame(sync);
   }
   function observeStartup(loader, watchShell) {
     // 原生启动层会从 #root 移到 body。只在等待主界面出现时才观察应用内部的挂载。
@@ -136,7 +223,7 @@ function watchGlowIntro({ first, second, onImpact }) {
     observer.observe(document.body, { childList:true, attributeFilter:['data-desktop-starting'] });
     if (loader) observer.observe(loader, { subtree:true, childList:true, attributeFilter:['hidden', 'aria-hidden', 'class'] });
     const app = document.getElementById('root');
-    if (app && !releasing) observer.observe(app, {
+    if (app && release == null) observer.observe(app, {
       childList:true, subtree:watchShell,
       attributeFilter:['inert', 'data-app-shell-frame', 'data-app-shell-main-titlebar', 'data-app-shell-titlebar']
     });
@@ -145,13 +232,8 @@ function watchGlowIntro({ first, second, onImpact }) {
     frame = null;
     if (signal.aborted) return;
     try {
-      if (!innerWidth || !innerHeight) {
-        if (canvas) stop();
-        return;
-      }
-      if (playing && document.hidden) return stop();
       const loader = document.querySelector(loaderSelector);
-      if (!canvas && !loader) {
+      if (startedAt == null && !loader) {
         if (document.querySelector('.desktop-switch-loader')) return stop();
         if (!document.querySelector(shellSelector)) return;
       }
@@ -159,16 +241,32 @@ function watchGlowIntro({ first, second, onImpact }) {
         (loader && !loader.hidden && loader.ariaHidden !== 'true');
       if (!allowed(starting) || loader?.querySelector('.startup-loader__status:not([hidden])')) return stop();
       const changes = {};
-      if (!playing && !document.hidden && document.hasFocus()) {
-        changes.play = playing = true;
+      const now = performance.now();
+      if (startedAt == null) {
+        startedAt = now;
         armTimeout(20000);
       }
-      if (waiting && !releasing && !starting) {
-        // 等真实界面解除交互限制再收紧图标。登录等其他页面直接让出窗口。
-        if (document.querySelector(shellSelector)) {
-          changes.release = releasing = true;
-          armTimeout(6000);
-        } else if (!loader) return stop();
+      const elapsed = now - startedAt;
+      if (hidden !== document.hidden) {
+        changes.hidden = hidden = document.hidden;
+        clearTimeout(firstFrameTimeout);
+        if (worker && !painted && !hidden) firstFrameTimeout = setTimeout(stop, 1500);
+      }
+      if (release == null) {
+        if (!starting && document.querySelector(shellSelector)) readyAt ??= elapsed;
+        else readyAt = undefined;
+        // 即使后台的等待通知迟到，也按页面实际就绪时间提亮图标。
+        if (waiting || elapsed >= glowIntroGather) {
+          if (readyAt != null) {
+            changes.release = release = Math.max(glowIntroGather, readyAt) + glowIntroFlash;
+            armTimeout(6000);
+          } else if (!starting && !loader) return stop();
+        }
+      }
+      if (release != null && elapsed >= release + glowIntroEnd) {
+        // 粒子已结束，外圈呼吸可能还有剩余时间。
+        progress('impact');
+        return stop();
       }
       const light = root.dataset.theme ? root.dataset.theme === 'light' : lightScheme.matches;
       if (theme?.light !== light) {
@@ -177,16 +275,19 @@ function watchGlowIntro({ first, second, onImpact }) {
         if (value('still') === 'none') return stop();
         changes.theme = theme = { first:value('a') || first, second:value('b') || second, light };
       }
-      if (!view || view[0] !== innerWidth || view[1] !== innerHeight || view[2] !== devicePixelRatio) {
+      // 最小化时尺寸可能暂时为零，保留时间轴和上次有效尺寸。
+      if (innerWidth && innerHeight &&
+          (!view || view[0] !== innerWidth || view[1] !== innerHeight || view[2] !== devicePixelRatio)) {
         changes.view = view = [innerWidth, innerHeight, devicePixelRatio, glowIntroDiameter(innerWidth, innerHeight)];
       }
-      observeStartup(loader, waiting && !starting);
+      observeStartup(loader, !starting && readyAt == null);
+      if (!view) return;
       if (!canvas) {
-        path = loader?.querySelector('#startup-logo-shape path')?.getAttribute('d') || glowIntroLogoPath;
+        shape = glowIntroShape(loader?.querySelector('#startup-logo-shape path')?.getAttribute('d'));
         canvas = document.createElement('canvas');
         canvas.className = 'cg-intro';
         canvas.setAttribute('aria-hidden', 'true');
-        canvas.style.backgroundColor = light ? '#fafafb' : '#18191c';
+        if (elapsed < glowIntroGather) canvas.style.backgroundColor = light ? '#fafafb' : '#18191c';
         document.body.append(canvas);
         start();
       } else {
@@ -196,14 +297,12 @@ function watchGlowIntro({ first, second, onImpact }) {
           else player.update(changes);
         }
       }
-      // 窗口可能长时间处于后台，从真正开始播放时才计算首帧超时。
-      if (changes.play && worker && !painted) firstFrameTimeout = setTimeout(stop, 1500);
     } catch { stop(); }
   }
 
   function skip(event) {
     if (!event.isTrusted || interactive) return;
-    // 激活窗口的第一次点击不跳过汇聚。遮挡期间的回车不能误发已恢复的草稿。
+    // 首帧尚未推进时忽略点击。遮挡期间的回车不能误发已恢复的草稿。
     if (event.type === 'pointerdown' && canvas && !advanced) return;
     if (canvas?.isConnected && event.key === 'Enter' && !event.isComposing) {
       event.preventDefault();
@@ -215,40 +314,57 @@ function watchGlowIntro({ first, second, onImpact }) {
   for (const type of ['pointerdown', 'keydown', 'wheel']) window.addEventListener(type, skip, options);
   motion.addEventListener('change', stop, { signal });
   lightScheme.addEventListener('change', schedule, { signal });
-  window.addEventListener('focus', schedule, { signal });
   window.addEventListener('resize', schedule, { signal });
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden && playing) stop();
-    else if (!document.hidden) schedule();
+    cancelAnimationFrame(frame);
+    sync();
   }, { signal });
   observer.observe(document, { subtree:true, childList:true, attributeFilter:['inert'] });
   sync();
   return events;
 }
 
+function glowIntroWorkerURL(run) {
+  const code = [
+    "'use strict';",
+    `const glowIntroGather=${glowIntroGather}, glowIntroFlash=${glowIntroFlash}, glowIntroReveal=${glowIntroReveal},
+      glowIntroImpact=${glowIntroImpact}, glowIntroEnd=${glowIntroEnd};`,
+    createGlowIntroStrokes, createGlowIntro, createGlowIntroPlayer, '(' + run + ')();'
+  ].join('\n');
+  return URL.createObjectURL(new Blob([code], { type:'text/javascript' }));
+}
+
 function runGlowIntroWorker() {
   let player;
   self.onmessage = ({ data }) => {
-    if (data.canvas) player = createGlowIntroPlayer(data.canvas, data.path, stage => self.postMessage(stage), true);
+    if (data.canvas) {
+      const painter = createGlowIntro(data.canvas, data.shape);
+      player = createGlowIntroPlayer(painter, stage => self.postMessage(stage), true);
+    }
     player.update(data);
     if (data.canvas) self.postMessage('painted');
   };
 }
 
 // 独立线程和兼容路径共用时钟。主界面忙时继续扫光，只在阶段切换时通知页面。
-function createGlowIntroPlayer(canvas, path, notify, threaded = false) {
-  const painter = createGlowIntro(canvas, new Path2D(path));
-  let frame, timer, last, lastFill = -Infinity, ms = 0, release;
-  let waiting = false, revealed = false, hit = false, stopped = false;
+function createGlowIntroPlayer(painter, notify, threaded = false) {
+  let frame, timer, start, release, hidden, lastFill = -Infinity;
+  let advanced = false, waiting = false, revealed = false, hit = false, stopped = false;
   function dispose() {
     stopped = true;
     if (frame != null) cancelAnimationFrame(frame);
     clearTimeout(timer);
   }
-  function draw() {
+  function draw(now) {
+    // 按同一个起点取当前帧，后台限速不应把动画拉长。
+    const ms = Math.max(0, now - start);
     const out = release == null ? -Infinity : ms - release;
     painter.draw(ms, out);
-    if (!waiting && ms >= glowIntroRelease - 160) {
+    if (!advanced && ms > 0) {
+      advanced = true;
+      notify('started');
+    }
+    if (!waiting && ms >= glowIntroGather) {
       waiting = true;
       notify('waiting');
     }
@@ -263,17 +379,14 @@ function createGlowIntroPlayer(canvas, path, notify, threaded = false) {
     if (out >= glowIntroEnd) {
       dispose();
       notify('done');
-      return false;
+      return;
     }
-    return true;
+    schedule(ms, out, now);
   }
   function tick(now) {
     if (stopped) return;
     try {
-      if (!ms && now > last) notify('started');
-      ms += Math.min(50, now - last);
-      last = now;
-      if (draw()) schedule();
+      draw(now);
     } catch {
       dispose();
       notify('done');
@@ -289,37 +402,351 @@ function createGlowIntroPlayer(canvas, path, notify, threaded = false) {
     }
     tick(now);
   }
-  function schedule() {
+  function wakeAt(ms) {
+    // 从同一个起点计算余量，避免把本帧绘制耗时叠加到定格或后台等待时间。
+    timer = setTimeout(() => tick(performance.now()), Math.max(0, Math.ceil(start + ms - performance.now())));
+  }
+  function schedule(ms, out, frameStart) {
+    clearTimeout(timer);
+    if (hidden) {
+      // 后台只在阶段交接时唤醒。恢复可见时 update 会立刻按当前进度重画。
+      if (waiting && release == null) return;
+      const next = !revealed ? glowIntroReveal : !hit ? glowIntroImpact : glowIntroEnd;
+      wakeAt(waiting ? release + next : glowIntroGather);
+      return;
+    }
+    // 收笔定格和两次扫光之间无需逐帧唤醒。切换主题、窗口尺寸或就绪状态会主动重画。
+    const resume = painter.idleUntil(ms);
+    if (resume > ms && out < -glowIntroFlash) {
+      if (frame != null) cancelAnimationFrame(frame);
+      frame = null;
+      wakeAt(Math.min(resume, waiting ? Infinity : glowIntroGather, (release ?? Infinity) - glowIntroFlash));
+      return;
+    }
     if (frame == null && typeof requestAnimationFrame === 'function') {
       frame = requestAnimationFrame(onFrame);
     }
     if (threaded) {
-      clearTimeout(timer);
-      // 帧回调迟到时保留原请求，定时器按真实经过的时间补画。
+      // 从本帧开始计 24ms，绘制耗时不再叠加到补帧等待中。保留原生帧请求。
+      const delay = Math.max(4, 24 - (performance.now() - frameStart));
       timer = setTimeout(() => {
         lastFill = performance.now();
         tick(lastFill);
-      }, 24);
+      }, delay);
     }
   }
-  function update({ theme, view, play, release:ready }) {
+  function update({ theme, view, startTime, hidden:background, release:ready }) {
     if (stopped) return;
+    if (startTime != null) start = startTime - performance.timeOrigin;
+    if (background != null) {
+      hidden = background;
+      if (hidden && frame != null) {
+        cancelAnimationFrame(frame);
+        frame = null;
+      }
+    }
     if (theme) painter.palette(theme, theme.light);
     if (view) painter.resize(...view);
-    if (ready) release = ms + 160;
-    // 调整尺寸会清空画布，同一轮内重画，防止底下的界面短暂露出。
-    if (view || theme) draw();
-    if (play && last == null) {
-      last = performance.now();
-      schedule();
-    }
+    if (ready != null) release = ready;
+    draw(performance.now());
   }
   return { update, dispose };
 }
 
+// 保持所有笔触运算独立于页面环境，主线程和离屏线程共用。
+function createGlowIntroStrokes({ mode, routes:paths, entry }, formedAt) {
+  const single = mode === 'single', quick = mode === 'quick';
+  const turn = Math.PI / 3, tau = 2 * Math.PI;
+  const clamp = t => Math.max(0, Math.min(1, t));
+  const ease = t => { t = clamp(t); return t * t * (3 - 2 * t); };
+  const routes = quick ? Array.from({ length:6 }, (_, i) => {
+    const c = Math.cos(-i * turn), s = Math.sin(-i * turn);
+    const path = paths[0];
+    const points = i ? path.points.map(({ x, y }) => ({
+      x:c * x - s * y, y:s * x + c * y
+    })) : path.points;
+    return { ...path, points };
+  }) : paths;
+  const beams = Array.from({ length:6 }, (_, i) => ({
+    route:routes[single ? 0 : i], c:Math.cos(-i * turn), s:Math.sin(-i * turn),
+    color:i % 2
+  }));
+  const contact = quick ? 355 : 410;
+  const lift = 76;
+  const duration = quick ? 650 : formedAt - contact - lift;
+  const flightEnd = contact + duration + lift;
+  function distance(route, t) {
+    const u = clamp(t / duration);
+    // 入纸和离纸略慢，弧段保持行进感。
+    return route.length * (u - .059 * Math.sin(u * tau));
+  }
+
+  // 负弧长沿飞入曲线向外延伸。B 的六条曲线在同一个落笔点相接。
+  const position = {};
+  function locate(beam, d, lane = 0) {
+    const { route, c, s } = beam;
+    if (d < 0) {
+      const pos = Math.max(0, 1 + d / entry.length) * entry.count;
+      const i = Math.min(entry.count - 1, Math.floor(pos));
+      const a = entry.points[i], b = entry.points[i+1], end = entry.points[entry.count];
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const k = lane * entry.count / entry.length;
+      const x = a.x + dx * (pos - i) + dy * k - end.x + Math.max(0, -d - entry.length);
+      const y = a.y + dy * (pos - i) - dx * k - end.y;
+      position.x = route.points[0].x + c * x - s * y;
+      position.y = route.points[0].y + s * x + c * y;
+    } else {
+      const pos = clamp(d / route.length) * route.count;
+      const i = Math.min(route.count - 1, Math.floor(pos));
+      const a = route.points[i], b = route.points[i+1];
+      const k = lane * route.count / route.length;
+      position.x = a.x + (b.x - a.x) * (pos - i) + (b.y - a.y) * k;
+      position.y = a.y + (b.y - a.y) * (pos - i) - (b.x - a.x) * k;
+    }
+    return position;
+  }
+
+  // 笔迹从尖端的细线长到完整宽度，只让笔尖已经走过的部分落在图标内。
+  function paint({ ctx, logo, logoX, logoY }) {
+    ctx.save();
+    ctx.clip(logo);
+    ctx.beginPath();
+    for (const route of routes) {
+      if (route.age < 0) continue;
+      const pressure = route.front + 3 * ease((route.age - duration) / lift);
+      for (let i = 0; i <= route.count; i++) {
+        const behind = pressure - route.length * i / route.count;
+        if (behind < 0) break;
+        if (route.ink && !route.ink[i]) continue;
+        const point = route.points[i];
+        const radius = .13 + .71 * ease(behind / 3);
+        // 落在原生图标坐标系中，避免收笔时渐变随原点一起移动。
+        ctx.moveTo(logoX + point.x + radius, logoY + point.y);
+        ctx.arc(logoX + point.x, logoY + point.y, radius, 0, tau);
+      }
+    }
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // A 沿用 1.5.0 的窗边取样和三次曲线。每颗星尘都有独立的起点、曲率和飞行时间。
+  // 在图标坐标系中计算，换色、暂停、倒拖时不重新抽样。
+  const diameter = 16.65;
+  let viewW, viewH;
+  function layoutFlight(w, h) {
+    if (w === viewW && h === viewH) return;
+    viewW = w;
+    viewH = h;
+    let seed = 1527;
+    function random() {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    }
+    function border(theta) {
+      const x = Math.cos(theta), y = Math.sin(theta);
+      const r = Math.min(w / Math.abs(x), h / Math.abs(y));
+      return [r * x, r * y];
+    }
+    beams.forEach((beam, i) => {
+      const angle = -(i + 1) * turn - .18;
+      const [x, y] = border(angle - 1.14);
+      const reach = Math.hypot(x, y);
+      const ax = Math.cos(angle - 1.06) * reach * .5, ay = Math.sin(angle - 1.06) * reach * .5;
+      const bx = Math.cos(angle - .66) * diameter * 1.1, by = Math.sin(angle - .66) * diameter * 1.1;
+      const grains = Array.from({ length:132 }, () => {
+        const scatter = random() ** 2;
+        const [sx, sy] = border(angle - 1.14 + (random() - .5) * (.14 + 3 * scatter));
+        const spread = (random() - .5) * diameter * (.22 + scatter * 1.9);
+        const fly = .75 + random() * .36;
+        const p = {
+          sx:sx * fly, sy:sy * fly,
+          ax:ax * (1 - scatter) + sx * .62 * scatter + spread,
+          ay:ay * (1 - scatter) + sy * .62 * scatter - spread,
+          bx:bx + spread, by:by + spread * .7,
+          color:random() < .18 ? 2 : beam.color, radius:.45 + 1.54 * random() ** 3,
+          strength:.42 + .58 * random(), phase:random() * tau,
+          start:random() * 525 - 115, duration:520 + random() * 310,
+          lag:random(), lane:random() * 2 - 1
+        };
+        p.lane *= .18 + .95 * p.lag;
+        const landing = locate(beam, 0, p.lane);
+        p.landingX = landing.x;
+        p.landingY = landing.y;
+        return p;
+      });
+      beam.flight = { x, y, ax, ay, bx, by, angle, grains };
+    });
+  }
+
+  function flyIn({ ctx, ms, scale, size, colors, sparks, glow }, beam) {
+    const { route, color, flight } = beam;
+    const { x, y, ax, ay, bx, by, angle, grains } = flight;
+    const start = route.points[0];
+    // 首批粒子在旧版第 405ms 抵达。让它们正好赶上 A 的六笔同时起笔。
+    const time = ms * 405 / contact;
+    const opacity = ease(time / 330) * (1 - ease((time - 680) / 530));
+    if (opacity > 0) {
+      if (flight.tint !== colors[color]) {
+        const band = ctx.createLinearGradient(x, y, start.x, start.y);
+        band.addColorStop(0, colors[color] + '00');
+        band.addColorStop(.55, colors[color] + '44');
+        band.addColorStop(.9, colors[color]);
+        band.addColorStop(1, colors[color] + '00');
+        flight.band = band;
+        flight.tint = colors[color];
+      }
+      ctx.strokeStyle = flight.band;
+      for (let i = -2; i <= 2; i++) {
+        const sway = Math.sin(time / 240 + angle + i * .51) * diameter * .055;
+        const offset = diameter * i * .072;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.bezierCurveTo(ax - offset, ay + offset, bx + offset + sway, by - sway, start.x, start.y);
+        ctx.globalAlpha = opacity * (i === 0 ? .18 : .09);
+        ctx.lineWidth = (i === 0 ? 1.2 : .7) / scale;
+        ctx.stroke();
+        if (i === 0) {
+          ctx.globalAlpha = opacity * .028;
+          ctx.lineWidth = diameter * .13;
+          ctx.stroke();
+        }
+      }
+    }
+    const release = 1 - ease((route.age - duration) / lift);
+    const flightSize = Math.min(1.1, size / 72);
+    const tipSize = Math.min(1.1, diameter * scale / 72);
+    for (const p of grains) {
+      const u = ease((time - p.start) / p.duration), v = 1 - u;
+      if (!u) continue;
+      const alpha = release * ease(u / .12) * (1 - .85 * ease((u - .84) / .16)) *
+        p.strength * (.91 + .17 * Math.cos(time * .016 + p.phase));
+      if (alpha < .004) continue;
+      // 靠近外沿后再顺着笔锋走，避免迟到的粒子向对面的笔尖抄近路穿过中心孔。
+      const follow = ease((u - .64) / .36);
+      let tx = p.landingX, ty = p.landingY;
+      if (follow && route.age > p.lag * 270) {
+        const target = locate(beam, distance(route, route.age - p.lag * 270) * follow, p.lane);
+        tx = target.x;
+        ty = target.y;
+      }
+      const px = v*v*v*p.sx + 3*v*v*u*p.ax + 3*v*u*u*p.bx + u*u*u*tx;
+      const py = v*v*v*p.sy + 3*v*v*u*p.ay + 3*v*u*u*p.by + u*u*u*ty;
+      const r = p.radius * (flightSize + (tipSize - flightSize) * follow);
+      if (r > .7 && u < 1) {
+        const k = (.04 + r * .077) * 4 * u * v;
+        const dx = k * (v*v*(p.ax-p.sx) + 2*v*u*(p.bx-p.ax) + u*u*(tx-p.bx));
+        const dy = k * (v*v*(p.ay-p.sy) + 2*v*u*(p.by-p.ay) + u*u*(ty-p.by));
+        if ((dx*dx + dy*dy) * scale * scale > 2) {
+          ctx.strokeStyle = colors[p.color];
+          ctx.globalAlpha = .54 * alpha;
+          ctx.lineWidth = r * .65 / scale;
+          ctx.beginPath();
+          ctx.moveTo(px, py);
+          ctx.lineTo(px - dx, py - dy);
+          ctx.stroke();
+        }
+      }
+      const radius = r * 4.1 / scale;
+      glow(sparks[p.color], px, py, radius, radius, alpha);
+    }
+  }
+
+  // 同一串光屑从窗边跟进笔尖，靠近笔画时收紧。位置只依赖进度，回放和倒拖一致。
+  function stream(frame, beam, i) {
+    const { ctx, glow, sparks, flare, colors, ink, light, scale, halfW, halfH } = frame;
+    const { route, color, c, s } = beam;
+    const age = route.age, end = age - duration;
+    const merging = single && i !== 0;
+    const flight = quick ? 0 : contact;
+    if (end >= lift || age < -flight || (merging && age >= 170)) return;
+    const reach = Math.min(halfW / Math.abs(c), halfH / Math.abs(s)) / scale;
+    const at = t => {
+      if (quick || t >= 0) return merging ? 0 : distance(route, t);
+      const u = -t / flight;
+      return -18 * u - Math.max(8, reach - 12) * u * u;
+    };
+    const focus = ease((age + 170) / 170);
+    const strength = ease((age + flight) / (quick ? 38 : 90)) * (1 - ease(end / lift));
+    const tip = strength * (merging ? 1 - ease((age + 54) / 64) : 1);
+    const r = quick || single ? .59 : .43;
+
+    const history = single ? 98 : quick ? 82 : 370;
+    const particleSpan = 170 + (merging ? 0 : 100 * focus);
+    const front = at(age);
+    if (tip > 0) {
+      ctx.lineCap = ctx.lineJoin = 'round';
+      const tail = Math.min(12, front - at(age - history));
+      const { x, y } = locate(beam, front);
+      for (let band = 0; band < 5; band++) {
+        const length = tail * (1 - .2 * band);
+        ctx.strokeStyle = band < 3 ? colors[color] : ink;
+        ctx.globalAlpha = tip * (.09 + .052 * band);
+        ctx.lineWidth = .41 - .064 * band;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        if (quick) {
+          // A 的拖尾始终在已采样的笔画上，五层共用笔尖，只插值尾端。
+          const step = route.length / route.count;
+          for (let j = Math.ceil(front / step) - 1; j * step > front - length; j--) {
+            const point = route.points[j];
+            ctx.lineTo(point.x, point.y);
+          }
+          const end = locate(beam, front - length);
+          ctx.lineTo(end.x, end.y);
+        } else {
+          for (let j = 1; j <= 30; j++) {
+            const p = locate(beam, front - length * j / 30);
+            ctx.lineTo(p.x, p.y);
+          }
+        }
+        ctx.stroke();
+      }
+    }
+    for (let j = 0; !quick && j < 44; j++) {
+      const seed = j * 17.413 + i * 5.21;
+      const lag = (j + .5 + .44 * Math.sin(seed)) / 44;
+      const t = age - lag * particleSpan;
+      if (t < -flight || t >= duration || (merging && t >= 0)) continue;
+      const d = at(t);
+      const width = d < 0 ? .38 + Math.min(2.2, -d * .12) : .18 + .95 * lag;
+      const p = locate(beam, d, width * Math.sin(seed * 3.81));
+      const radius = .44 + .44 * (.5 + .5 * Math.cos(seed));
+      const opacity = ease((t + flight) / 110) * (1 - lag * .77) * (1 - ease(end / lift));
+      glow(sparks[color], p.x, p.y, radius, radius, opacity * (merging ? .54 : .76));
+    }
+    if (tip <= 0) return;
+    const p = locate(beam, front);
+    const radius = r * (.44 + .56 * focus) * (merging ? .6 : 1);
+    glow(flare[color], p.x, p.y, radius * 5.4, radius * 5.4, tip * .8);
+    glow(sparks[color], p.x, p.y, radius * 3.8, radius * 3.8, tip);
+    ctx.fillStyle = light ? ink : '#fff';
+    ctx.globalAlpha = tip;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, radius, 0, tau);
+    ctx.fill();
+  }
+
+  function draw(frame) {
+    const { ctx, ms, logoX, logoY } = frame;
+    for (const route of routes) {
+      route.age = ms - contact;
+      route.front = distance(route, route.age);
+    }
+    if (ms >= contact) paint(frame);
+    ctx.translate(logoX, logoY);
+    if (quick) {
+      layoutFlight(frame.halfW / frame.scale, frame.halfH / frame.scale);
+      for (const beam of beams) flyIn(frame, beam);
+    }
+    for (let i = beams.length - 1; i >= 0; i--) stream(frame, beams[i], i);
+  }
+  return { draw, flightEnd };
+}
+
 // 时间由外部提供。聚合结束后可以一直停在扫光阶段，等主界面就绪再散开。
-function createGlowIntro(canvas, logo) {
+function createGlowIntro(canvas, shape) {
   const ctx = canvas.getContext('2d');
+  const logo = new Path2D(shape.d);
   const tau = 2 * Math.PI;
   const clamp = t => Math.max(0, Math.min(1, t));
   function smooth(a, b, t) {
@@ -333,11 +760,18 @@ function createGlowIntro(canvas, logo) {
     }).join('');
   }
   let width, height, halfW, halfH, size, fullArea, centerArea;
-  let empty = true, wasHolding = false;
-  let light, colors, sparks, flare, ink;
-  let grains = [], arms = [];
+  let empty = true, wasCentered = false;
+  const logoX = 10.401755, logoY = 10.09092, logoSize = 16.65;
+  // A 收笔后定格到 1666ms 再扫光，图标始终使用原生 56px 方框（含留白）。
+  const formedAt = 1666;
+  const strokes = createGlowIntroStrokes(shape, formedAt);
+  const quick = shape.mode === 'quick';
+  const fixedScale = quick ? 56 / 21 : undefined;
+  let light, colors, sparks, flare, ink, fill;
+  let grains = [];
+  const origins = [];
+  let originSeed = 1527;
 
-  // 亮芯、柔光和远处的微尘复用纹理，运动时不做逐粒模糊。
   function sprite(color, core) {
     const r = core ? 32 : 128;
     const tile = typeof document === 'undefined' ? new OffscreenCanvas(2 * r, 2 * r) :
@@ -361,11 +795,16 @@ function createGlowIntro(canvas, logo) {
   }
   function palette({ first, second }, onLight) {
     light = onLight;
-    wasHolding = false;
+    wasCentered = false;
     const a = light ? blend(first, '#041443', .29) : first;
     const b = light ? blend(second, '#22033f', .21) : second;
     colors = [a, b, blend(a, b, .5)];
     ink = light ? '#142239' : '#f6fdff';
+    fill = ctx.createLinearGradient(3, 4, 17, 16);
+    fill.addColorStop(0, colors[0]);
+    fill.addColorStop(.44, blend(colors[0], ink, .56));
+    fill.addColorStop(.6, blend(colors[1], ink, .48));
+    fill.addColorStop(1, colors[1]);
     sparks = colors.map(c => sprite(c, true));
     flare = colors.map(c => sprite(c, false));
   }
@@ -375,7 +814,7 @@ function createGlowIntro(canvas, logo) {
     ctx.drawImage(tile, x - rx, y - ry, 2 * rx, 2 * ry);
   }
 
-  // 直接在启动图标的矢量轮廓内取落点，保留六瓣之间的留白。
+  // 散开的碎光从图标笔画内部出发。
   // 固定分布使拖动进度、调整窗口和换色都不会把粒子重新洗牌。
   function resize(w, h, ratio, diameter) {
     if (!(w > 0 && h > 0)) return;
@@ -387,192 +826,147 @@ function createGlowIntro(canvas, logo) {
     const dpr = Math.min(ratio, 2, Math.sqrt(3200000 / (w * h)));
     canvas.width = Math.max(1, Math.round(w * dpr));
     canvas.height = Math.max(1, Math.round(h * dpr));
-    // 等待时最远的是两侧柔光，横向半径最多 2.6 倍图标直径，中心偏移 .56 倍。
+    // 正式版收笔后只有 56px 图标在动。预览 B、C 还要覆盖两侧的柔光。
     // 裁到整像素，避免反复清除时留下半透明接缝。
-    const left = Math.max(0, Math.floor((halfW - 3.2 * size) * canvas.width / w));
-    const top = Math.max(0, Math.floor((halfH - 2.7 * size) * canvas.height / h));
+    const left = Math.max(0, Math.floor((halfW - (quick ? 30 : 3.2 * size)) * canvas.width / w));
+    const top = Math.max(0, Math.floor((halfH - (quick ? 30 : 2.7 * size)) * canvas.height / h));
     fullArea = [0, 0, canvas.width, canvas.height];
     centerArea = [left, top, canvas.width - 2 * left, canvas.height - 2 * top];
-    wasHolding = false;
+    wasCentered = false;
     empty = true;
-    let seed = 1527;
+    let seed = originSeed;
     function random() {
       seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
       return seed / 4294967296;
     }
-    function rim(theta) {
-      const x = Math.cos(theta), y = Math.sin(theta);
-      const r = Math.min(halfW / Math.abs(x), halfH / Math.abs(y));
-      return [r * x, r * y];
-    }
-    // 六股光丝分别旋入图标的六瓣。每一股共用弯曲方向，起点和曲率略有偏移。
-    arms = Array.from({ length: 6 }, (_, i) => {
-      const angle = tau * i / 6 - .18;
-      const [x, y] = rim(angle - 1.14);
-      const reach = Math.hypot(x, y);
-      return {
-        x, y, angle, color: i % 2,
-        ax: Math.cos(angle - 1.06) * reach * .5,
-        ay: Math.sin(angle - 1.06) * reach * .5,
-        bx: Math.cos(angle - .66) * size * 1.1,
-        by: Math.sin(angle - .66) * size * 1.1,
-        tx: Math.cos(angle) * size * .41, ty: Math.sin(angle) * size * .41
-      };
-    });
-    grains = [];
+    // 轮廓内的起点、方向与窗口无关。放大时从上次种子继续，只补新增的点。
     const count = Math.round(Math.min(640, Math.max(320, Math.sqrt(w * h) * .72)));
-    for (let attempt = 0; grains.length < count && attempt < count * 20; attempt++) {
+    for (let attempt = 0; origins.length < count && attempt < count * 20; attempt++) {
       const x = random() * 17 - 8.5, y = random() * 17 - 8.5;
-      if (!ctx.isPointInPath(logo, x + 10.401755, y + 10.09092)) continue;
-      const a = Math.atan2(y, x);
-      const arm = arms[(Math.round((a + .18) * 6 / tau) + 6) % 6];
-      const scatter = random() ** 2;
-      const theta = arm.angle - 1.14 + (random() - .5) * (.14 + 3 * scatter);
-      const [sx, sy] = rim(theta);
-      const thetaOut = a + (random() - .5) * 1.1;
-      const [ex, ey] = rim(thetaOut);
-      const spread = (random() - .5) * size * (.22 + scatter * 1.9);
-      const weight = random();
-      const fly = .75 + random() * .36;
-      const spin = (random() - .24) * .44;
-      grains.push({
-        x: x * size / 16.65, y: y * size / 16.65,
-        sx: sx * fly, sy: sy * fly,
-        ax: arm.ax * (1 - scatter) + sx * .62 * scatter + spread,
-        ay: arm.ay * (1 - scatter) + sy * .62 * scatter - spread,
-        bx: arm.bx + spread, by: arm.by + spread * .7,
-        ex, ey, spin, color: random() < .18 ? 2 : arm.color,
-        radius: (.45 + 1.54 * weight ** 3) * Math.min(1.1, size / 72),
-        strength: .42 + .58 * random(), phase: random() * tau,
-        start: random() * 525 - 115, duration: 520 + random() * 310,
+      if (!ctx.isPointInPath(logo, x + logoX, y + logoY)) continue;
+      const angle = Math.atan2(y, x);
+      const theta = angle + (random() - .5) * 1.1;
+      origins.push({
+        startX:x, startY:y, dirX:Math.cos(theta), dirY:Math.sin(theta),
+        spin: (random() - .24) * .44,
+        color: random() < .18 ? 2 : (Math.round((angle + .18) * 6 / tau) + 6) % 2,
+        baseRadius: .45 + 1.54 * random() ** 3,
+        strength: .42 + .58 * random(), phase: random() * tau, twinkle: random() * tau,
         release: 40 + random() * 150, travel: 420 + random() * 290
       });
     }
-  }
-
-  function ribbons(ms) {
-    const opacity = smooth(0, 330, ms) * (1 - smooth(680, 1210, ms));
-    if (!opacity) return;
-    for (const arm of arms) {
-      const { x, y, ax, ay, bx, by, tx, ty, color } = arm;
-      const band = ctx.createLinearGradient(x, y, tx, ty);
-      const c = colors[color];
-      band.addColorStop(0, c + '00');
-      band.addColorStop(.55, c + '44');
-      band.addColorStop(.9, c);
-      band.addColorStop(1, c + '00');
-      ctx.strokeStyle = band;
-      for (let i = -2; i <= 2; i++) {
-        const s = Math.sin(ms / 240 + arm.angle + i * .51) * size * .055;
-        const offset = size * i * .072;
-        ctx.beginPath();
-        ctx.moveTo(x, y);
-        ctx.bezierCurveTo(ax - offset, ay + offset, bx + offset + s, by - s, tx, ty);
-        ctx.globalAlpha = opacity * (i === 0 ? .18 : .09);
-        ctx.lineWidth = i === 0 ? 1.2 : .7;
-        ctx.stroke();
-        if (!i) {
-          ctx.globalAlpha = opacity * .028;
-          ctx.lineWidth = size * .13;
-          ctx.stroke();
-        }
-      }
+    originSeed = seed;
+    const scale = fixedScale ?? size / logoSize;
+    grains = origins.slice(0, count);
+    for (const p of grains) {
+      const reach = Math.min(halfW / Math.abs(p.dirX), halfH / Math.abs(p.dirY));
+      p.x = p.startX * scale;
+      p.y = p.startY * scale;
+      p.ex = p.dirX * reach;
+      p.ey = p.dirY * reach;
+      p.radius = p.baseRadius * Math.min(1.1, size / 72);
+      // 二次曲线的位置和切线共用系数。按时间直接求值，倒拖时无需回放。
+      p.bendX = p.spin * p.ey;
+      p.bendY = -p.spin * p.ex;
+      p.vx = p.ex - p.x - p.bendX;
+      p.vy = p.ey - p.y - p.bendY;
     }
   }
-  function dust(ms, out) {
-    const formation = 1 - smooth(920, 1340, ms);
+
+  function scatter(ms, out) {
     const breakUp = smooth(0, 115, out);
-    if (!formation && !breakUp) return;
+    if (!breakUp) return;
     for (const p of grains) {
-      let x, y, dx, dy, opacity;
-      if (out < 0) {
-        const u = smooth(0, 1, (ms - p.start) / p.duration), v = 1 - u;
-        if (!u) continue;
-        x = v*v*v*p.sx + 3*v*v*u*p.ax + 3*v*u*u*p.bx + u*u*u*p.x;
-        y = v*v*v*p.sy + 3*v*v*u*p.ay + 3*v*u*u*p.by + u*u*u*p.y;
-        // 三次曲线的切线给出彗尾方向。越接近落点，尾迹越短。
-        const k = (.04 + p.radius * .077) * 4 * u * v;
-        dx = k * (v*v*(p.ax-p.sx) + 2*v*u*(p.bx-p.ax) + u*u*(p.x-p.bx));
-        dy = k * (v*v*(p.ay-p.sy) + 2*v*u*(p.by-p.ay) + u*u*(p.y-p.by));
-        opacity = formation * smooth(0, .12, u) * (1 - .85 * smooth(.84, 1, u));
-      } else {
-        const t = (out - p.release) / p.travel;
-        if (t >= 1) {
-          // 碎光命中窗口时朝切线方向铺开。
-          const s = (t - 1) * 3;
-          if (s < 1 && p.radius > .72) {
-            const alongX = Math.abs(p.ey) >= halfH - .01;
-            const len = (12 + s * 46) * p.radius;
-            glow(flare[p.color], p.ex, p.ey, alongX ? len : 8, alongX ? 8 : len,
-              (1 - s) ** 2 * .7 * p.strength);
-          }
-          continue;
+      const t = (out - p.release) / p.travel;
+      if (t >= 1) {
+        // 碎光命中窗口时朝切线方向铺开。
+        const s = (t - 1) * 3;
+        if (s < 1 && p.radius > .72) {
+          const alongX = Math.abs(p.ey) >= halfH - .01;
+          const len = (12 + s * 46) * p.radius;
+          glow(flare[p.color], p.ex, p.ey, alongX ? len : 8, alongX ? 8 : len,
+            (1 - s) ** 2 * .7 * p.strength);
         }
-        const v = Math.max(0, t), u = v * (1.8 - .8 * v);
-        const q = u * (1 - u) * p.spin;
-        x = p.x + u * (p.ex - p.x) - q * p.ey;
-        y = p.y + u * (p.ey - p.y) + q * p.ex;
-        const k = Math.min(u, (.012 + p.radius * .03) * (1.8 - v * 1.6));
-        dx = k * (p.ex - p.x - (1 - 2*u) * p.spin * p.ey);
-        dy = k * (p.ey - p.y + (1 - 2*u) * p.spin * p.ex);
-        opacity = breakUp * (.16 + .84 * smooth(0, .18, v)) * (1 - .36 * smooth(.64, 1, v));
+        continue;
       }
+      const v = Math.max(0, t), u = v * (1.8 - .8 * v);
+      const opacity = breakUp * (.16 + .84 * smooth(0, .18, v)) * (1 - .36 * smooth(.64, 1, v));
       const alpha = opacity * p.strength * (.91 + .17 * Math.cos(ms * .016 + p.phase));
+      if (alpha < .004) continue;
+      const x = p.x + u * (p.vx + u * p.bendX);
+      const y = p.y + u * (p.vy + u * p.bendY);
       const r = p.radius;
-      if (r > .7 && dx*dx + dy*dy > 2) {
-        ctx.strokeStyle = colors[p.color];
-        ctx.globalAlpha = .54 * alpha;
-        ctx.lineWidth = r * .65;
-        ctx.beginPath();
-        ctx.moveTo(x, y);
-        ctx.lineTo(x - dx, y - dy);
-        ctx.stroke();
+      if (r > .7 && u > 0) {
+        const k = Math.min(u, (.012 + r * .03) * (1.8 - v * 1.6));
+        const dx = k * (p.vx + 2 * u * p.bendX);
+        const dy = k * (p.vy + 2 * u * p.bendY);
+        if (dx*dx + dy*dy > 2) {
+          ctx.strokeStyle = colors[p.color];
+          ctx.globalAlpha = .54 * alpha;
+          ctx.lineWidth = r * .65;
+          ctx.beginPath();
+          ctx.moveTo(x, y);
+          ctx.lineTo(x - dx, y - dy);
+          ctx.stroke();
+        }
       }
       glow(sparks[p.color], x, y, r * 4.1, r * 4.1, alpha);
     }
   }
 
-  // 最后一点星尘在扫光经过时闪烁，随标志收紧后一起散开。
+  // 预览 B、C 的外围星尘随扫光闪烁，A 只保留图标内部的扫光。
   function afterglow(ms, out) {
-    const arrival = smooth(740, 1050, ms);
-    const hold = arrival * (1 - smooth(-160, 65, out));
+    const arrival = smooth(formedAt - 128, formedAt, ms);
+    const hold = arrival * (1 - smooth(-glowIntroFlash, 65, out));
     if (!hold) return;
     for (let i = 0; i < grains.length; i += 8) {
       const p = grains[i];
       const angle = p.phase + ms * (.00017 + p.strength * .00028);
       const distance = size * (.46 + hold * (.12 + .88 * (1 - p.strength) + .26 * p.radius));
       const x = Math.cos(angle) * distance, y = Math.sin(angle) * distance;
-      const shine = (.5 + .5 * Math.sin(ms * .007 + p.start)) ** 3;
+      const shine = (.5 + .5 * Math.sin(ms * .007 + p.twinkle)) ** 3;
       const r = 1.8 + 2.4 * shine;
       glow(sparks[p.color], x, y, r, r, hold * (.12 + .54 * shine));
     }
   }
 
+  const sweepPeriod = 1580;
+  function idleUntil(ms) {
+    if (!quick || ms < strokes.flightEnd) return 0;
+    if (ms < formedAt) return formedAt;
+    // 扫光的渐变带在 650ms 时已经完全移出 21 单位的图标方框。
+    const phase = (ms - formedAt) % sweepPeriod;
+    return phase >= 650 ? ms - phase + sweepPeriod : 0;
+  }
   function blossom(ms, out) {
     const fade = 1 - smooth(20, 195, out);
     if (!fade) return;
-    const solid = smooth(450, 1080, ms);
     const ignite = smooth(-135, 15, out) * (1 - smooth(15, 190, out));
-    const pulse = Math.sin(ms * .003);
-    const k = size / 16.65 * (.94 + .06 * solid + .012 * pulse - .065 * ignite + .24 * (1 - fade));
+    const pulse = Math.sin(ms * .003) * smooth(formedAt, formedAt + 200, ms);
+    const k = fixedScale ?? size / logoSize * (1 + .012 * pulse - .065 * ignite + .24 * (1 - fade));
     ctx.save();
     ctx.scale(k, k);
-    ctx.translate(-10.401755, -10.09092);
-    const fill = ctx.createLinearGradient(3, 4, 17, 16);
-    fill.addColorStop(0, colors[0]);
-    fill.addColorStop(.44, blend(colors[0], ink, .56));
-    fill.addColorStop(.6, blend(colors[1], ink, .48));
-    fill.addColorStop(1, colors[1]);
+    ctx.translate(-logoX, -logoY);
     ctx.fillStyle = fill;
-    ctx.globalAlpha = (.22 + .78 * solid) * fade;
+    ctx.globalAlpha = fade;
+    if (ms < strokes.flightEnd) {
+      strokes.draw({ ctx, ms, logo, logoX, logoY, scale:k, size, halfW, halfH,
+        colors, ink, light, glow, sparks, flare });
+      ctx.restore();
+      return;
+    }
     ctx.fill(logo);
+    if (ms < formedAt) {
+      ctx.restore();
+      return;
+    }
     ctx.clip(logo);
-    const axis = ((ms + 900) % 1580) / 1580 * 37 - 8;
+    const axis = (ms - formedAt) % sweepPeriod * .053 - 4;
     const gleam = ctx.createLinearGradient(axis - 5, 9, axis + 5, 12);
     gleam.addColorStop(0, '#ffffff00');
     gleam.addColorStop(.52, '#ffffff');
     gleam.addColorStop(1, '#ffffff00');
-    ctx.globalAlpha = solid * fade * (light ? .55 : .92);
+    ctx.globalAlpha = fade * (light ? .55 : .92);
     ctx.fillStyle = gleam;
     ctx.fillRect(0, 0, 21, 21);
     ctx.fillStyle = ink;
@@ -582,10 +976,10 @@ function createGlowIntro(canvas, logo) {
   }
   function draw(ms, out = -Infinity) {
     if (!width || !height || (empty && out >= glowIntroEnd)) return;
-    // 进入等待的第一帧仍要清除远处的粒子。拖动预览进度跨过阶段时同样整幅重画。
-    const holding = ms >= 1340 && out <= -160;
-    const area = holding && wasHolding ? centerArea : fullArea;
-    wasHolding = holding;
+    // 粒子全部进入中央区域的第一帧仍做全幅清理，支持预览跨阶段倒拖。
+    const centered = ms >= strokes.flightEnd && out <= -glowIntroFlash;
+    const area = centered && wasCentered ? centerArea : fullArea;
+    wasCentered = centered;
     ctx.resetTransform();
     ctx.clearRect(...area);
     empty = out >= glowIntroEnd;
@@ -593,22 +987,23 @@ function createGlowIntro(canvas, logo) {
     ctx.scale(canvas.width / width, canvas.height / height);
     ctx.translate(halfW, halfH);
     ctx.globalCompositeOperation = light ? 'source-over' : 'lighter';
-    const pulse = .5 + .5 * Math.cos((ms - 925) / 370);
-    const strike = smooth(-110, 65, out) * (1 - smooth(65, 430, out));
-    const energy = (.13 + .87 * smooth(50, 950, ms)) * (1 - smooth(30, 510, out));
-    const span = size * (2.1 + pulse * .5 + strike * 1.1);
-    for (let i = 0; i < 2; i++) {
-      const dir = i ? 1 : -1;
-      glow(flare[i], dir * size * .56, dir * size * .24, span, span * .92,
-        energy * (.085 + .05 * pulse + strike * .11));
-      glow(flare[i], dir * size * .32, dir * size * .19, size * .86, size * .86,
-        energy * (.125 + .08 * pulse + .18 * strike));
+    const strike = quick ? 0 : smooth(-110, 65, out) * (1 - smooth(65, 430, out));
+    if (!quick) {
+      const pulse = .5 + .5 * Math.cos((ms - 925) / 370);
+      const energy = (.13 + .87 * smooth(50, 950, ms)) * (1 - smooth(30, 510, out));
+      const span = size * (2.1 + pulse * .5 + strike * 1.1);
+      for (let i = 0; i < 2; i++) {
+        const dir = i ? 1 : -1;
+        glow(flare[i], dir * size * .56, dir * size * .24, span, span * .92,
+          energy * (.085 + .05 * pulse + strike * .11));
+        glow(flare[i], dir * size * .32, dir * size * .19, size * .86, size * .86,
+          energy * (.125 + .08 * pulse + .18 * strike));
+      }
+      afterglow(ms, out);
     }
-    ribbons(ms);
-    afterglow(ms, out);
     blossom(ms, out);
-    dust(ms, out);
-    glow(flare[2], 0, 0, size * 2.65, size * .18, strike * .4);
+    if (out >= 0) scatter(ms, out);
+    if (strike) glow(flare[2], 0, 0, size * 2.65, size * .18, strike * .4);
     // 底色在粒子背后单独淡出。离屏画布没有 DOM 样式，也无需逐帧通知页面。
     if (out < glowIntroReveal) {
       ctx.resetTransform();
@@ -618,7 +1013,7 @@ function createGlowIntro(canvas, logo) {
       ctx.fillRect(...area);
     }
   }
-  return { resize, palette, draw };
+  return { resize, palette, draw, idleUntil, formedAt, flightEnd:strokes.flightEnd };
 }
 
 // 本机 Codex 的 21 单位 startup-logo-shape，供预览和原生图标已经卸载的首次启动共用。

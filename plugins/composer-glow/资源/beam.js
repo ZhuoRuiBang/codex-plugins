@@ -26,33 +26,30 @@ function planGlowBeam(count,dx,travel) {
   const flight=Math.max(180,natural);
   const trail=(34+80*amount+42*Math.log2(1+count/24))/launchRate;
   const tailEnd=Math.max(trail,155/launchRate);
-  return { dx, travel, lengths, distance, initialSpeed, acceleration, natural, flight,
+  return { lengths, distance, initialSpeed, acceleration, natural, flight,
     amount, launchRate, trail, tailEnd };
 }
 
-// 绘制线程和兼容模式共用这套光束、伴飞粒子和扇形火花。
-function createGlowBeamPainter(ctx, { palette, beam }, mark, flare, clamp) {
-  const { dx, travel, lengths, distance, initialSpeed, acceleration, natural, flight,
-    amount, launchRate, trail, tailEnd }=beam;
+// 主体关键帧和实时伴飞粒子按同一张弧长表取样。
+function glowBeamPosition(beam,ms,span=1) {
+  if (ms<=0) return 0;
+  const { lengths,distance,initialSpeed,acceleration,natural,flight }=beam;
+  const seconds=ms*(natural/flight)/1000;
+  const s=span*(ms>=flight ? distance : seconds*(initialSpeed+.5*acceleration*seconds));
+  if (s>=distance) return 1;
   const segments=lengths.length-1;
-  const pathX=p=>glowBeamX(dx,p), pathY=p=>-travel*p;
-  function distanceAt(ms) {
-    if (ms>=flight) return distance;
-    const seconds=ms*(natural/flight)/1000;
-    return seconds*(initialSpeed+.5*acceleration*seconds);
+  let lo=0, hi=segments;
+  while (hi-lo>1) {
+    const mid=(lo+hi)>>1;
+    if (lengths[mid]<s) lo=mid;
+    else hi=mid;
   }
-  function positionAt(ms,span=1) {
-    if (ms<=0) return 0;
-    const s=span*distanceAt(ms);
-    if (s>=distance) return 1;
-    let lo=0, hi=segments;
-    while (hi-lo>1) {
-      const mid=(lo+hi)>>1;
-      if (lengths[mid]<s) lo=mid;
-      else hi=mid;
-    }
-    return (lo+(s-lengths[lo])/(lengths[hi]-lengths[lo]))/segments;
-  }
+  return (lo+(s-lengths[lo])/(lengths[hi]-lengths[lo]))/segments;
+}
+
+function createGlowBeamPainter(ctx, { palette, beam }, mark, flare, clamp) {
+  const { flight, amount, launchRate, trail, tailEnd }=beam;
+  const positionAt=(ms,span)=>glowBeamPosition(beam,ms,span);
   const { first:blue, second:violet, beam:indigo, center:white }=palette;
   const colors=[blue,violet,indigo,white];
   const sparkCount=10+Math.round(amount*8);
@@ -110,12 +107,12 @@ function createGlowBeamPainter(ctx, { palette, beam }, mark, flare, clamp) {
   const margin=half*3+2;
   const strandDuration=flight+55/launchRate, strandTrail=(10+12*amount)/launchRate;
   return function paintBeam(plan,now,sinceImpact) {
-    const { endX,endY,fromX,fromY,pad }=plan;
+    const { x:ox,cy:oy,endX,endY,pad }=plan;
     if (sinceImpact<tailEnd) {
-      // 落点移动时只平移余下轨迹，保留原来弧线上的加速进度和尾迹长度。
-      const p=glowFlightProgress(plan,now), u=plan.progress+(1-plan.progress)*p;
-      const t=u*flight+Math.max(0,sinceImpact);
-      const ox=fromX+(endX-fromX)*p-dx*u, oy=fromY+(endY-fromY)*p+travel*u;
+      // 保留原弧长表的加速进度，光头、拖尾和伴飞粒子一起映射到当前两端。
+      const dx=endX-ox, travel=oy-endY;
+      const pathX=p=>glowBeamX(dx,p), pathY=p=>-travel*p;
+      const t=glowFlightProgress(plan,now)*flight+Math.max(0,sinceImpact);
       ctx.save();
       ctx.translate(ox,oy);
       // 用过去的位置画拖尾，速度越快，光束越长。撞击当帧交给卡片分流。
@@ -137,7 +134,7 @@ function createGlowBeamPainter(ctx, { palette, beam }, mark, flare, clamp) {
         ctx.strokeStyle=s.ink;ctx.lineWidth=s.size;
         ctx.beginPath();ctx.moveTo(px,pathY(p));ctx.lineTo(tx,ty);ctx.stroke();
       }
-      if (a>tail && dissolve>0) {
+      if (!plan.hybrid && a>tail && dissolve>0) {
         for (let i=0;i<=steps;i++) {
           const p=a+(tail-a)*i/steps;
           xs[i]=pathX(p);
@@ -150,15 +147,17 @@ function createGlowBeamPainter(ctx, { palette, beam }, mark, flare, clamp) {
         ribbon(half,blue,.98*dissolve,-4*amount);
         ribbon(half*.42,white,dissolve);
       }
-      const core=clamp(-y/24)*(1-clamp(sinceImpact/60));
-      flare(hx,y,half*2,half*2,blue,.85*core);
-      flare(hx,y,half*.95,half,white,core);
-      ctx.save();
-      ctx.translate(hx,y);
-      ctx.rotate(Math.atan2(pathX(a+.002)-pathX(a-.002),.004*travel));
-      ctx.strokeStyle=white;ctx.lineWidth=2.1;ctx.globalAlpha=1-clamp((a-.65)/.35);ctx.lineJoin='round';
-      ctx.beginPath();ctx.moveTo(-5,1);ctx.lineTo(0,-5);ctx.lineTo(5,1);ctx.stroke();
-      ctx.restore();
+      if (!plan.hybrid) {
+        const core=clamp(-y/24)*(1-clamp(sinceImpact/60));
+        flare(hx,y,half*2,half*2,blue,.85*core);
+        flare(hx,y,half*.95,half,white,core);
+        ctx.save();
+        ctx.translate(hx,y);
+        ctx.rotate(Math.atan2(pathX(a+.002)-pathX(a-.002),.004*travel));
+        ctx.strokeStyle=white;ctx.lineWidth=2.1;ctx.globalAlpha=1-clamp((a-.65)/.35);ctx.lineJoin='round';
+        ctx.beginPath();ctx.moveTo(-5,1);ctx.lineTo(0,-5);ctx.lineTo(5,1);ctx.stroke();
+        ctx.restore();
+      }
       ctx.restore();
       // 光头总在拖尾和伴飞粒子上方。只清除这一帧经过的区域，避免逐帧擦除整个航程。
       mark(ox+left-margin,oy+y-margin,ox+right+margin,oy+bottom+margin);

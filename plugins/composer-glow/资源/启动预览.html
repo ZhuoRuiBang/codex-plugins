@@ -25,7 +25,7 @@
   }
   ::selection { background:#245e85; color:white }
   body { margin:0; min-height:100svh; display:grid; place-items:center }
-  main { width:min(1110px, 100vw - 64px, (100svh - 142px) * 1.72); min-width:min(100vw - 28px,580px) }
+  main { width:min(1110px, 100vw - 64px, (100svh - 184px) * 1.72); min-width:min(100vw - 28px,580px) }
   header, footer, .themes, .swatches, .row { display:flex; align-items:center }
   header { justify-content:space-between; gap:14px; padding-bottom:16px }
   h1 { display:flex; align-items:center; gap:10px; margin:0; font-size:17px; font-weight:600; white-space:nowrap }
@@ -49,8 +49,15 @@
   .themes::after { content:""; width:1px; height:16px; background:var(--rail); order:1 }
   #theme { order:2; color:var(--muted) }
   .light #sun, :root:not(.light) #moon, [aria-label="播放"] .pause, [aria-label="暂停"] .play { display:none }
+  #modes { display:grid; grid-template-columns:repeat(4,1fr); gap:2px; width:min(100%,480px); margin:0 auto 14px;
+    padding:3px; border-radius:10px; background:var(--side); font-size:13px }
+  #modes button { display:flex; justify-content:center; gap:6px; height:32px; border-radius:7px; color:var(--muted); white-space:nowrap }
+  #modes button:hover { color:var(--fg) }
+  #modes button[aria-pressed=true] { background:var(--rail); color:var(--fg); font-weight:600 }
+  .light #modes button[aria-pressed=true] { background:white; box-shadow:0 1px 4px #10141b1c }
+  #modes svg { width:16px; height:16px }
   #scene { position:relative; isolation:isolate; overflow:hidden; border-radius:14px; background:var(--surface); color:var(--fg);
-    height:clamp(230px, min(58cqw, 100svh - 148px), 660px); container-type:inline-size;
+    height:clamp(230px, min(58cqw, 100svh - 190px), 660px); container-type:inline-size;
     box-shadow:0 16px 44px -12px #0006 }
   main { container-type:inline-size }
   .light #scene { box-shadow:0 14px 38px -14px #10141b4a }
@@ -58,7 +65,13 @@
   .light #scene::after { box-shadow:inset 0 0 0 1px #0001 }
   canvas, .app { position:absolute; inset:0; height:100%; width:100%; pointer-events:none }
   #scene > .cg-window-frame { position:absolute; border-radius:inherit; z-index:1 }
-  #scene > canvas { z-index:2 }
+  #takes { position:absolute; inset:0; display:flex; pointer-events:none; z-index:2 }
+  .take { flex:1; position:relative }
+  .compare :is(.lights,.app,.cg-window-frame) { display:none }
+  .compare canvas { mask-image:linear-gradient(transparent, black 12%, black 77%, transparent 90%) }
+  .compare .take + .take::before { content:""; position:absolute; inset:5% auto 5% 0; width:1px; background:var(--edge); z-index:1 }
+  .compare .take::after { content:attr(data-label); position:absolute; inset:auto 0 7%; text-align:center;
+    color:var(--label); font-size:clamp(12px,1.5cqw,14px); font-weight:500 }
   .lights { display:flex; gap:7px; position:absolute; left:17px; top:17px; z-index:3 }
   .lights i { width:11px; height:11px; background:#ff6058; border-radius:100% }
   .lights i:nth-child(2) { background:#ffbd44 }
@@ -97,7 +110,8 @@
     header { flex-wrap:wrap; row-gap:4px }
     .frame-setting { order:1; flex:1 0 100% }
     .frame-setting input { flex:1; min-width:0 }
-    #scene { max-height:max(200px, 100svh - 184px) }
+    #scene { max-height:max(200px, 100svh - 218px) }
+    #scene.compare { max-height:max(200px, 100svh - 184px) }
   }
   @container (width < 670px) {
     aside { display:none }
@@ -123,6 +137,8 @@
   }
   @media(max-width:405px) {
     h1 svg, .themes::after, .total { display:none }
+    #modes { font-size:12px }
+    #modes svg { display:none }
     h1 { font-size:15px }
     .swatches button { width:27px }
   }
@@ -130,16 +146,18 @@
   @media(max-height:460px) {
     main { width:calc(100vw - 30px); padding:8px 0 }
     header, footer { padding:3px 0 }
-    #scene { height:calc(100svh - 100px); min-height:200px }
+    #modes { margin-bottom:6px }
+    #scene { height:calc(100svh - 152px); min-height:200px }
     .section, .section+.row { display:none }
   }
-  #scene:fullscreen { height:100%; width:100%; border-radius:0; cursor:none }
+  #scene:fullscreen { height:100%; max-height:none; width:100%; border-radius:0; cursor:none }
   @media (pointer:coarse) {
     header { flex-wrap:wrap }
     button, .swatches button { min-width:44px; height:44px }
     .themes { gap:0 }
     .swatches { flex-wrap:wrap; justify-content:center }
     #seek { height:44px }
+    #modes button { height:42px }
     @media (max-width:500px) {
       h1, .themes::after { display:none }
       .themes { flex:1; justify-content:space-between }
@@ -176,7 +194,13 @@
       </button>
     </div>
   </header>
-  <div id="scene" role="img" aria-label="Codex 启动动效预览，光点汇成标志后散开，窗口外圈轻轻呼吸一次后恢复静止">
+  <div id="modes" role="group" aria-label="绘制方式">
+    <button aria-pressed="true" data-mode="compare"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3.5" width="16" height="13" rx="2"/><path d="M7.3 4v12m5.4-12v12"/></svg>同步对比</button>
+    <button aria-pressed="false" data-mode="quick">A 六笔齐绘</button>
+    <button aria-pressed="false" data-mode="single">B 一笔成形</button>
+    <button aria-pressed="false" data-mode="parallel">C 六束并行</button>
+  </div>
+  <div id="scene" class="compare" role="img" aria-label="同步对比三种图标绘制方式，从左到右依次为六笔齐绘、一笔成形、六束并行">
     <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
     <div class="app" aria-hidden="true">
       <aside>
@@ -205,7 +229,7 @@
         </div>
       </div>
     </div>
-    <canvas aria-hidden="true"></canvas>
+    <div id="takes" aria-hidden="true"></div>
   </div>
   <footer>
     <button id="play" aria-label="暂停" title="暂停（空格）">
@@ -235,6 +259,7 @@
 <script src="appearance.js"></script>
 <script src="flow.js"></script>
 <script src="intro.js"></script>
+<script src="intro-preview.js"></script>
 <script>
 (() => {
   const get = selector => document.querySelector(selector);
@@ -243,18 +268,39 @@
   Object.assign(widthSlider, GlowAppearance.ranges.frameWidth, { value:GlowAppearance.defaults.frameWidth });
   const play = get('#play'), seek = get('#seek'), loop = get('#loop'), speed = get('#rate');
   const quiet = matchMedia('(prefers-reduced-motion: reduce), (forced-colors: active)');
-  const logo = new Path2D(glowIntroLogoPath);
-  const painter = createGlowIntro(get('canvas'), logo);
+  const modes = [...get('#modes').children];
+  const perf = new URLSearchParams(location.search).get('perf');
+  if (perf === 'plugin' || perf === 'quick') {
+    const [, first, second] = GlowAppearance.palettes[1];
+    showIntroPerformance(scene, glowIntroShape(), { first, second, light:false }, !quiet.matches);
+    return;
+  }
+  const compareLabel = scene.ariaLabel;
+  const takes = modes.slice(1).map(button => {
+    const panel = document.createElement('div'), canvas = document.createElement('canvas');
+    panel.className = 'take';
+    panel.dataset.label = button.textContent;
+    panel.append(canvas);
+    get('#takes').append(panel);
+    const shape = glowIntroShape(undefined, button.dataset.mode);
+    return { button, panel, canvas, painter:createGlowIntro(canvas, shape) };
+  });
+  const formedAt = takes[0].painter.formedAt;
   const flow = watchGlowFlow(GlowAppearance, () => {});
   scene.append(flow.frame);
   const slow = get('#slow'), normalEnd = Number(seek.max);
-  let wait = 0, end = normalEnd;
-  let frame, last, rate = 1, active = 1, playing = false, ms = quiet.matches ? 1410 : 0;
+  let wait = 0, end, comparing;
+  let frame, last, rate = 1, active = 1, playing = false, ms = quiet.matches ? formedAt : 0;
   function draw() {
-    const out = ms - glowIntroRelease - wait;
-    const fade = playing && loop.ariaPressed === 'true' ? Math.min(1, (end - ms) / 290) : 1;
-    app.style.opacity = fade;
-    painter.draw(ms, out);
+    // 对比时只循环绘制和定格，三幅画共用同一帧时间。
+    const out = comparing ? -Infinity : ms - glowIntroRelease - wait;
+    const fade = playing && loop.ariaPressed === 'true' ? Math.min(1, (end - ms) / (comparing ? 140 : 290)) : 1;
+    app.style.opacity = comparing ? 0 : fade;
+    for (const { panel, canvas, painter } of takes) {
+      if (panel.hidden) continue;
+      canvas.style.opacity = comparing ? fade : 1;
+      painter.draw(ms, out);
+    }
     flow.showIntroBreath(out - glowIntroImpact);
     seek.value = ms;
     seek.style.setProperty('--progress', ms * 100 / end + '%');
@@ -263,8 +309,11 @@
   }
   function size() {
     const { width, height } = scene.getBoundingClientRect();
-    const diameter = glowIntroDiameter(width, height);
-    painter.resize(width, height, devicePixelRatio, diameter);
+    const w = comparing ? width / takes.length : width;
+    const diameter = Math.min(w * .5, glowIntroDiameter(width, height));
+    for (const { panel, painter } of takes) {
+      if (!panel.hidden) painter.resize(w, height, devicePixelRatio, diameter);
+    }
     draw();
   }
   function tick(now) {
@@ -272,7 +321,7 @@
     last = now;
     if (ms >= end) {
       if (loop.ariaPressed === 'true') ms %= end;
-      else { ms = end; setPlaying(false); }
+      else { ms = end; setPlaying(false); return; }
     }
     draw();
     if (playing) frame = requestAnimationFrame(tick);
@@ -288,6 +337,7 @@
     play.title = play.ariaLabel + '（空格）';
     if (playing && ms >= end) ms = 0;
     schedule();
+    if (!playing) draw();
   }
   function updateFrame() {
     const [, first, second] = GlowAppearance.palettes[active];
@@ -307,7 +357,7 @@
     root.style.setProperty('--cg-a', first);
     root.style.setProperty('--cg-b', second);
     updateFrame();
-    painter.palette({ first, second }, root.classList.contains('light'));
+    for (const { painter } of takes) painter.palette({ first, second }, root.classList.contains('light'));
   }
   GlowAppearance.palettes.forEach(([name, a, b], i) => {
     const button = document.createElement('button');
@@ -325,18 +375,34 @@
   };
   play.onclick = () => setPlaying(!playing);
   get('#replay').onclick = () => { ms = 0; setPlaying(true); };
+  function updateDuration() {
+    end = comparing ? 2100 : normalEnd + wait;
+    seek.max = end;
+    get('.total').textContent = ' / ' + (end / 1000).toFixed(1) + ' 秒';
+  }
+  function selectMode(button) {
+    comparing = button.dataset.mode === 'compare';
+    for (const option of modes) option.ariaPressed = String(option === button);
+    for (const take of takes) take.panel.hidden = !comparing && take.button !== button;
+    scene.classList.toggle('compare', comparing);
+    scene.ariaLabel = comparing ? compareLabel : button.textContent + '，完整启动动效预览';
+    get('.frame-setting').hidden = slow.hidden = comparing;
+    updateDuration();
+    ms = playing ? 0 : Math.min(ms, end);
+    size();
+    schedule();
+  }
+  for (const button of modes) button.onclick = () => selectMode(button);
   slow.onclick = () => {
     // 模拟录屏中约 10 秒的窗口加载，汇聚和收尾保持原速。
     wait = wait ? 0 : 8400;
     slow.ariaPressed = String(wait > 0);
-    end = normalEnd + wait;
-    seek.max = end;
-    get('.total').textContent = ' / ' + (end / 1000).toFixed(1) + ' 秒';
-    ms = playing ? 0 : 1410;
+    updateDuration();
+    ms = playing ? 0 : formedAt;
     draw();
     schedule();
   };
-  seek.oninput = () => { setPlaying(false); ms = seek.valueAsNumber; draw(); };
+  seek.oninput = () => { ms = seek.valueAsNumber; setPlaying(false); };
   loop.onclick = () => { loop.ariaPressed = String(loop.ariaPressed !== 'true'); draw(); };
   speed.onclick = () => {
     rate = rate === 1 ? .5 : 1;
@@ -360,14 +426,14 @@
   document.addEventListener('visibilitychange', schedule);
   quiet.onchange = () => {
     if (quiet.matches) {
-      setPlaying(false);
       loop.ariaPressed = 'false';
-      ms = 1410;
-      draw();
+      ms = formedAt;
+      setPlaying(false);
     }
   };
   tint(active);
-  size();
+  loop.ariaPressed = String(!quiet.matches);
+  selectMode(modes.find(button => button.dataset.mode === location.hash.slice(1)) || modes[0]);
   new ResizeObserver(size).observe(scene);
   setPlaying(!quiet.matches);
 })();

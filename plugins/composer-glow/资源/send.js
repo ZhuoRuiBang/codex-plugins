@@ -208,11 +208,18 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
       const value = variable(key);
       return /^#[0-9a-f]{6}$/i.test(value) ? value : fallback;
     };
-    let first = color('ice', appearance.defaults.first), second = color('lilac', appearance.defaults.second);
+    let first = color('ice', color('a', appearance.defaults.first));
+    let second = color('lilac', color('b', appearance.defaults.second));
     if (variable('flip') === 'scaleX(-1)') [first, second] = [second, first];
     const width = parseFloat(variable('width')) || appearance.defaults.width;
-    const sendEffect = variable('send-effect') === 'beam' ? 'beam' : appearance.defaults.sendEffect;
-    return { first, second, width, sendEffect, beam:color('beam', first), center:color('center', '#ffffff') };
+    const selected = variable('send-effect');
+    const sendEffect = appearance.sendEffects.some(([, value]) => value === selected) ? selected : appearance.defaults.sendEffect;
+    const palette = { first, second, width, sendEffect, beam:color('beam', color('mid', '#95c6ff')), center:color('center', '#ffffff') };
+    if (sendEffect === 'portal' || sendEffect === 'pounce') {
+      const scheme = style.colorScheme;
+      palette.dark = scheme === 'dark' || (scheme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+    }
+    return palette;
   }
   function launch(box, source, getBubble, colors, flight, home, probe) {
     let held = box.hasAttribute('data-cg-launch'), border;
@@ -224,6 +231,7 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
     const { stop } = flight;
     flights.add(stop);
     flight.fire(source, getBubble, hit => {
+      if (colors.sendEffect === 'pounce') return;
       if (home && held && hit > performance.now()) border = flow.prepareBorder(box, hit, probe);
       const pass = flow.pass(getBubble, colors, hit, border);
       if (border) release();
@@ -231,8 +239,8 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
     }, () => {
       release();
       feedback.impact?.();
-    }, () => { border?.stop(); release(); flights.delete(stop); feedback.idle?.(); });
-    border?.prime();
+    }, () => { border?.stop(); release(); flights.delete(stop); feedback.idle?.(); },
+    () => border?.prime());
   }
   const turn = bubble => bubble.closest('[data-turn-key]')?.dataset.turnKey || bubble;
   const activePage = el => el.closest('[data-app-shell-active-page]') || root;
@@ -270,16 +278,29 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
     return existing ? latest : counts;
   }
   // 队列可能同时有多条消息。只看行节点，不读取排队内容，也不把整块队列当气泡。
-  function queueRows() {
-    const rows = [];
-    for (const button of root.querySelectorAll(queueSelector)) {
+  function queueRows(box) {
+    const rows = [], page = activePage(box), scope = conversation(box);
+    let shared;
+    for (const button of page.querySelectorAll(queueSelector)) {
       const row = button.closest('[data-composer-rail-item] .group.flex.items-center.justify-between');
-      if (row && !row.closest(inactive)) rows.push(row);
+      if (!row || row.closest(inactive) || activePage(row) !== page) continue;
+      // 排队区可能挂在输入框外。优先认所属输入框或分栏，页面级队列只在归属唯一时接管。
+      const owner = row.closest(surfaceSelector), lane = conversation(row);
+      if (owner) {
+        if (owner !== box) continue;
+      } else if (scope !== page && lane !== page) {
+        if (lane !== scope) continue;
+      } else {
+        shared ??= Array.from(page.querySelectorAll(surfaceSelector)).some(el =>
+          el !== box && activePage(el) === page && !el.closest(hidden) && el.getClientRects().length);
+        if (shared) continue;
+      }
+      rows.push(row);
     }
     return rows;
   }
   function snapshot(sender) {
-    const queue = flow.isFollowUp(sender) ? queueRows() : null;
+    const queue = flow.isFollowUp(sender) ? queueRows(surface) : null;
     const kind = placement(editor);
     const home = root === document && !queue && (kind === 'home' || (!kind && location.pathname === '/'));
     // 首页可能与历史会话同时挂载。把后台已有轮次也排除，不向切回来的旧气泡发射。
@@ -300,8 +321,8 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
     // 回车和由它触发的按钮点击共用一个起点，确认清稿后才占用一次采样。
     const submitted = home && feedback.beginProbe ? pending?.submitted ?? performance.now() : undefined;
     let probe;
-    painters.warm();
     const field = editor, colors = palette(surface);
+    painters.warm(colors);
     // 回车和点击可能对应同一次提交。只替换未确认的等待，已发射的动效继续播放。
     pending?.finish();
     armed = null;
@@ -329,9 +350,9 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
         draftCleared = true;
         if (!queue) flow.beginTask();
         if (home) probe = feedback.beginProbe?.(submitted);
-        // 能量弹吸入旧光点，经典光束直接起飞。未清稿的回车不影响当前输入。
+        // 仅能量弹吸入旧光点。未清稿的回车不影响当前输入。
         if (editor === field) {
-          if (colors.sendEffect === 'beam') dropCharge();
+          if (colors.sendEffect !== 'energy') dropCharge();
           else {
             intake = charge;
             armed = charge = button = null;
@@ -346,12 +367,13 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
       // 追问可能直接进入当前轮，也可能先在输入框上方排队。每次发送只发射一次。
       let next, rect;
       if (queue) {
-        const rows = queueRows();
+        const rows = queueRows(box);
         if (rows.length > queue.length) next = rows.findLast(row => !queue.includes(row));
       }
       if (!next) {
         const scope = home && !sample ? root : conversation(box);
-        const match = scanBubbles(scope, { existing, preferred:target && turn(target), home });
+        const preferred = target || sample?.target;
+        const match = scanBubbles(scope, { existing, preferred:preferred && turn(preferred), home });
         next = match?.target;
         rect = match?.rect;
       }
@@ -368,12 +390,32 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
       const rect = target.getBoundingClientRect();
       if (rect.width && rect.height) return rect;
     }
-    // 每次发送独立缓存。飞行动效、命中粒子和绕边在同一帧共用一次布局读取。
+    // 飞行与绕边共用同一段重接时间。跨页或确实滚出窗口时不等待。
+    let missingUntil, retryAt;
     function getBubble(now) {
       if (!samePage()) return;
       if (now == null || now === sample.time) return sample;
-      const rect = targetRect() || locate();
-      if (!rect) return;
+      let rect = targetRect();
+      if (!rect) {
+        if (box.closest(hidden)) return;
+        const time = performance.now();
+        // 同一帧内绕边和飞行可能同时找目标。限制长对话的重复扫描，截止时再找一次。
+        if (time < retryAt && time < missingUntil) return null;
+        rect = locate();
+        if (!rect) {
+          missingUntil ??= time + 100;
+          retryAt = time + 24;
+          // null 表示同一对话的临时气泡正在替换，undefined 表示跟踪结束。
+          return time < missingUntil ? null : undefined;
+        }
+      }
+      // 排队列表可独立滚动。落点离开列表时结束飞行，避免悬浮画布覆盖相邻行或输入框。
+      if (clip) {
+        const bounds = clip.getBoundingClientRect();
+        if (rect.bottom <= bounds.top || rect.bottom > bounds.bottom + 1 ||
+            rect.right <= bounds.left || rect.left >= bounds.right) return;
+      }
+      retryAt = missingUntil = undefined;
       sample.time = now;
       sample.target = target;
       sample.rect = rect;
@@ -387,7 +429,7 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
       const rect = anchor?.getBoundingClientRect();
       if (rect?.width && rect.height && getComputedStyle(anchor).visibility === 'visible') return rect;
       // 首页的发送按钮在窗口中部，不能用它的快照代替对话页的起点。
-      if (!home) return source;
+      if (!home) return originRect || source;
     }
     // 聚气与气泡检查共用本帧的按钮位置。收起多行草稿或切到停止按钮时跟随新位置。
     let originTime, originRect;
@@ -456,8 +498,8 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
         prime(now);
         return schedule();
       }
-      // 新聊天切到对话页时直接显示首条消息，命中后仍正常回弹。
-      sample = { time:now, target, rect, animateEntry:!home };
+      // 新聊天切到对话页时直接显示首条消息。
+      sample = { time:now, target, rect, originAt, animateEntry:!home };
       finish(true);
       const flight = preparing || createGlowFlight(origin, power, colors, factor, intake, painters, probe);
       launch(box, origin, getBubble, colors, flight, home, probe);
@@ -581,8 +623,9 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
     }
     refresh();
   }
-  function suspend() {
-    flow.stopIntroBreath();
+  function suspend(event) {
+    // 隐藏窗口会暂停输入动效，开场呼吸仍按触边时刻继续计时。
+    if (!document.hidden || event?.type === 'pagehide') flow.stopIntroBreath();
     if (!inputEvents) return;
     inputEvents.abort();
     inputEvents = null;
@@ -597,7 +640,7 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
     if (events.signal.aborted) return;
     if (!canAnimate() || !(feedback.previewMotion?.() ?? moving(modeRoot))) return suspend();
     // 在输入前预热。切换对话只替换编辑器，暂停动效或离开页面才释放线程。
-    painters.warm();
+    painters.warm(palette(modeRoot));
     if (!inputEvents) {
       inputEvents = new AbortController();
       const capture = root === document ? window : root;

@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>对话加载预览 · 输入框流光</title>
+<link rel="stylesheet" href="composer-glow.css">
+<link rel="stylesheet" href="flow.css">
+<link rel="stylesheet" href="loading.css">
+<style>
+  :root {
+    color-scheme: dark;
+    font: 14px/1.55 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+    background: #0d0e10; color: #f1f2f5;
+    --page: #18191c; --box: #252629; --muted: #babcc3; --hover: #303136;
+  }
+  :root[data-theme="light"] {
+    color-scheme: light;
+    background: #eaebee; color: #1d2129;
+    --page: #fafafb; --box: white; --muted: #595f6b; --hover: #d9dbe0;
+  }
+  body { margin: 0; min-height: 100svh; display: grid; place-items: center }
+  main { width: min(980px, 100vw - 32px); padding: 16px 0 }
+  header, footer, .palette, .choices { display: flex; align-items: center; gap: 6px; flex-wrap: wrap }
+  h1 { font-size: 17px; font-weight: 600; margin: 0 auto 0 0 }
+  button { font: inherit; background: transparent; color: inherit; border: 0; border-radius: 9px;
+    padding: 0 12px; min-height: 36px; cursor: pointer }
+  button:hover, button[aria-pressed="true"] { background: var(--hover) }
+  button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px }
+  .choices { margin-right: auto }
+  .choices button { color: var(--muted) }
+  .choices button[aria-pressed="true"] { color: inherit; box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 15%, transparent) }
+  .palette { gap: 0 }
+  .palette button { padding: 7px; border-radius: 50% }
+  .palette button::before { content: ""; display: block; width: 22px; height: 22px;
+    border-radius: 50%; background: linear-gradient(125deg, var(--a), var(--b)) }
+  .palette button[aria-pressed="true"]::before { outline: 1.5px solid; outline-offset: 3px }
+  .relative { position: relative; height: clamp(290px, 100svh - 174px, 660px); container-type: size;
+    margin: 14px 0; border-radius: 16px; background: var(--page); overflow: hidden }
+  article { width: min(82%, 620px); margin: auto; padding-top: 15cqh; font-size: clamp(13px, 3.4cqw, 16px); line-height: 1.7 }
+  p { width: fit-content; padding: 8px 14px; margin: 0 0 clamp(7px, 2.7cqh, 16px) auto; background: var(--hover); border-radius: 18px }
+  .composer { position: absolute; z-index: 10; inset: auto 6% 5%; max-width: 680px; margin: auto; padding: 14px 16px clamp(14px, 6cqh, 32px);
+    background: var(--box); border-radius: 20px; color: var(--muted); box-shadow: 0 5px 20px -8px #0003 }
+  footer span { margin-left: auto; color: var(--muted); font-size: 13px }
+  @media (width < 820px) {
+    h1 { flex: 1 0 100% }
+    .choices { margin-block: 4px }
+    .relative { height: clamp(290px, 100svh - 224px, 660px) }
+  }
+  @media (width < 600px) {
+    .choices { flex-basis: 100% }
+    .palette { margin-right: auto }
+    button { padding: 0 8px; min-height: 40px }
+    .relative { height: clamp(290px, 100svh - 282px, 660px) }
+    footer span { flex-basis: 100%; padding-left: 8px }
+  }
+</style>
+<main>
+  <header>
+    <h1>对话加载预览</h1>
+    <div class="choices" role="group" aria-label="对话加载"></div>
+    <div class="palette" role="group" aria-label="流光配色"></div>
+    <button id="theme">换成浅色</button>
+  </header>
+  <section class="relative flex-1" aria-label="对话示例">
+    <article data-thread-user-message-navigation-content hidden>
+      <p>何时会看到动画？</p>
+      如果在 150 毫秒内加载完成，对话会直接显示。等待时间更长时，加载提示会持续到内容就绪。
+    </article>
+    <div class="composer" data-composer-surface-variant="default" data-composer-overflow="auto">
+      <span data-composer-input>给 Codex 发消息</span>
+    </div>
+  </section>
+  <footer>
+    <button id="quick" data-wait="100">快速切换</button>
+    <button id="normal" data-wait="1100">正常加载</button>
+    <button data-wait="0" aria-pressed="true">持续等待</button>
+    <button id="finish">显示消息</button>
+    <span role="status"></span>
+  </footer>
+</main>
+<script src="appearance.js"></script>
+<script src="loading.js"></script>
+<script>
+  const root = document.documentElement;
+  const loading = watchGlowLoading(GlowAppearance);
+  let settings = GlowAppearance.defaults;
+  const palette = document.querySelector('.palette');
+  for (const [name, a, b] of GlowAppearance.palettes) {
+    const button = document.createElement('button');
+    button.title = button.ariaLabel = name;
+    button.style.setProperty('--a', a);
+    button.style.setProperty('--b', b);
+    button.onclick = () => {
+      root.style.setProperty('--cg-a', a);
+      root.style.setProperty('--cg-b', b);
+      root.style.setProperty('--cg-rail', 'linear-gradient(110deg,' + a + ',' + b + ')');
+      for (const item of palette.children) item.ariaPressed = String(item === button);
+      settings = { ...settings, first:a, second:b };
+      loading.update(settings);
+    };
+    palette.append(button);
+  }
+  palette.firstElementChild.click();
+  document.querySelector('#theme').onclick = event => {
+    const light = root.dataset.theme === 'dark';
+    root.dataset.theme = light ? 'light' : 'dark';
+    event.currentTarget.textContent = light ? '换成深色' : '换成浅色';
+  };
+
+  let marker;
+  const messages = document.querySelector('article');
+  const feedback = document.querySelector('[role="status"]');
+  const loop = document.querySelector('[data-wait="0"]');
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  let timer;
+  function finish() {
+    clearTimeout(timer);
+    marker.remove();
+    messages.hidden = false;
+    loop.ariaPressed = 'false';
+    feedback.textContent = '对话已就绪';
+  }
+  function load(wait) {
+    clearTimeout(timer);
+    messages.hidden = true;
+    // 每轮使用新标记，模拟切换到另一条对话。
+    marker?.remove();
+    marker = document.createElement('span');
+    marker.setAttribute('data-thread-opening-pending', '');
+    marker.hidden = true;
+    messages.before(marker);
+    loop.ariaPressed = String(!wait);
+    feedback.textContent = reduced.matches ? '已减少动态效果' : wait ? '等待 ' + wait + ' 毫秒' : '等待对话内容';
+    if (wait) timer = setTimeout(finish, wait);
+  }
+  for (const button of document.querySelectorAll('[data-wait]'))
+    button.onclick = () => load(Number(button.dataset.wait));
+  document.querySelector('#finish').onclick = finish;
+  const choices = document.querySelector('.choices');
+  for (const [name, loadingEffect] of GlowAppearance.loadingEffects) {
+    const button = document.createElement('button');
+    button.textContent = name;
+    button.id = loadingEffect;
+    button.onclick = () => {
+      settings = { ...settings, loadingEffect };
+      loading.update(settings);
+      for (const item of choices.children) item.ariaPressed = String(item === button);
+      if (!marker?.isConnected) load(0);
+    };
+    choices.append(button);
+  }
+  const examples = location.hash.slice(1).split('+');
+  const effect = GlowAppearance.loadingEffects.find(([, id]) => examples.includes(id));
+  document.getElementById(effect?.[1] || GlowAppearance.defaults.loadingEffect).click();
+  if (examples.includes('theme')) document.getElementById('theme').click();
+  if (examples.includes('normal')) document.getElementById('normal').click();
+  if (examples.includes('quick')) document.getElementById('quick').click();
+</script>
+</html>

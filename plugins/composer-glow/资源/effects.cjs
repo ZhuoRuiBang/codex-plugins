@@ -5,8 +5,8 @@ const fs = require('node:fs');
 const { createHash } = require('node:crypto');
 const { join } = require('node:path');
 
-const layers = Object.freeze(['composer-glow.css', 'flow.css', 'charge.css']);
-const core = ['appearance.js', 'flow.js', 'charge.js', 'beam.js', 'flight.js', 'send.js'];
+const layers = Object.freeze(['composer-glow.css', 'flow.css', 'loading.css', 'charge.css']);
+const core = ['appearance.js', 'flow.js', 'loading.js', 'charge.js', 'beam.js', 'trails.js', 'pounce.js', 'hybrid.js', 'flight.js', 'send.js'];
 const controls = ['palettes.js', 'curve.js'];
 
 function readAsset(name) {

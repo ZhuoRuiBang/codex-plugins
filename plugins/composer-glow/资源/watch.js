@@ -62,7 +62,7 @@ function inspect(app, uid) {
   if (!fields || fields[1] !== uid || fields[4].split(' ')[0] !== path) return null;
   const args = fields[4].slice(path.length).trim();
   return {
-    pid, name,
+    pid, name, parent:fields[2],
     age: fields[3],
     // etime 的秒数为两位，只允许启动后的前 30 秒。
     recent: /^(?:0+-)?(?:0+:)?0+:(?:[0-2]\d|30)$/.test(fields[3]),
@@ -231,7 +231,8 @@ function preflight(info) {
 }
 
 // 窗口未加载时没有工具栏入口。另起系统对话框，避免等待用户时阻塞监听和卸载。
-let promptTask = null, userID;
+const startupWarningDelay = 90;
+let promptTask = null, startup = null, userID;
 const ask = `on run argv
   try
     display dialog (item 1 of argv) with title "输入框流光" buttons {"知道了"} default button 1 cancel button 1 with icon caution giving up after 180
@@ -240,13 +241,17 @@ const ask = `on run argv
   end try
 end run`;
 
-function loadFailure(message) {
+function loadFailure(message, launch) {
   report(message);
   if (leaving() || paused() || !manifest || !files.fileExistsAtPath(manifest) || promptTask) return;
   const list = clients();
   const pid = list.length === 1 ? list[0].processIdentifier : 0;
   const info = pid && inspect(list[0], userID);
-  const help = info && info.pipe
+  if (launch && (pid !== launch.pid || list[0].isHidden || !info || !info.pipe ||
+      !['connected', 'styled'].includes(startupStatus(launch)))) return;
+  const help = launch
+    ? '如需立即重试，可向 @输入框流光 发送「重新加载」。'
+    : info && info.pipe
     ? '请向 @输入框流光 发送「重新加载」。'
     : info && info.plain
       ? '请先保存工作，按 ⌘Q 完全退出 Codex，再从官方图标打开。'
@@ -258,7 +263,7 @@ function loadFailure(message) {
   task.standardOutput = $.NSFileHandle.fileHandleWithNullDevice;
   task.standardError = $.NSFileHandle.fileHandleWithNullDevice;
   task.launch;
-  promptTask = { task, pid, manifest };
+  promptTask = { task, pid, manifest, launch };
 }
 
 function handlePrompt(list) {
@@ -266,6 +271,7 @@ function handlePrompt(list) {
   const pending = promptTask;
   const { task, pid } = pending;
   const stale = leaving() || paused() || manifest !== pending.manifest || !files.fileExistsAtPath(manifest) ||
+    (pending.launch && pending.launch !== startup) ||
     (pid && (list.length !== 1 || list[0].processIdentifier !== pid));
   if (!stale && task.isRunning) return;
   promptTask = null;
@@ -274,6 +280,83 @@ function handlePrompt(list) {
     return;
   }
   if (task.terminationStatus !== 0) report('无法显示提示，请向 @输入框流光 发送「查看流光状态」。');
+}
+
+// 只读本次重开后的回执。重载可能更换请求编号，监听器不写入或确认任何请求。
+function startupStatus(launch) {
+  const path = base + '/.glow-reload';
+  try {
+    const attr = files.attributesOfItemAtPathError(path, null);
+    if (!attr || ObjC.unwrap(attr.fileType) !== ObjC.unwrap($.NSFileTypeRegular) ||
+        Number(attr.fileOwnerAccountID.unsignedIntValue) !== Number(userID) ||
+        Number(attr.objectForKey($.NSFileReferenceCount).unsignedIntValue) !== 1 ||
+        (attr.filePosixPermissions & 0o022) || attr.fileSize > 128 ||
+        attr.fileModificationDate.timeIntervalSince1970 * 1000 < launch.after) return;
+    const text = ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(path, $.NSUTF8StringEncoding, null));
+    const match = /^([1-9]\d*) [0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12} (connected|styled|hidden|mounted|request|closed)$/.exec(text);
+    if (match && Number(match[1]) === launch.pid) return match[2];
+  } catch { /* 回执暂时不可读，下轮复核。 */ }
+}
+
+function followStartup(pid, after, hidden = false) {
+  const now = Number($.NSProcessInfo.processInfo.systemUptime);
+  startup = { pid, manifest, after, registerBy:now + 10,
+    warnAt:hidden ? null : now + startupWarningDelay, nextCheck:0 };
+}
+
+// 沿用常驻循环，不阻塞退出、暂停和换版。新进程可能稍后才出现在系统应用列表。
+function checkStartup(list, missing) {
+  const launch = startup;
+  if (!launch) return;
+  if (missing || leaving() || paused() || manifest !== launch.manifest) {
+    startup = null;
+    return;
+  }
+  const now = Number($.NSProcessInfo.processInfo.systemUptime);
+  const app = list.find(item => item.processIdentifier === launch.pid);
+  if (!app) {
+    if (!launch.registered && now < launch.registerBy) return launch.pid;
+    startup = null;
+    return;
+  }
+  launch.registered = true;
+  if (list.length !== 1 || now < launch.nextCheck) return launch.pid;
+  // 应用隐藏时控件可能还没接上，直接看系统状态，避免反复读文件。
+  // 仅窗口最小化时由页面报告 hidden，沿用常驻循环，最多每两秒复核一次。
+  const hidden = app.isHidden;
+  const status = hidden ? 'hidden' : startupStatus(launch);
+  const prefix = 'Codex PID ' + launch.pid + ' · ';
+  if (status === 'hidden') {
+    // 已经提示过则让 handlePrompt 撤下提示，本次启动不再弹出。
+    if (launch.warned) startup = null;
+    else {
+      launch.nextCheck = now + 2;
+      if (launch.warnAt !== null) {
+        launch.warnAt = null;
+        report(prefix + (hidden ? '应用已隐藏，待显示后确认流光加载。' :
+          '已接收流光样式。窗口已隐藏，待显示后确认右上角入口。'));
+      }
+    }
+    return launch.pid;
+  }
+  // 恢复显示后重新给圆环完整的确认时间，后台等待不计入超时。
+  if (launch.warnAt === null) launch.warnAt = now + startupWarningDelay;
+  if (status === 'mounted' || status === 'closed') {
+    startup = null;
+    report(prefix + (status === 'mounted' ? '已接收流光样式。右上角流光入口已就绪。' : '流光会话已结束。'));
+  } else if (!status && now >= launch.warnAt) {
+    startup = null;
+    report(prefix + '未读到本次加载的有效回执。');
+  } else if (status === 'request' || (launch.warned && !promptTask)) {
+    // 手动重载由请求方核对编号。关闭提示不会停止连接程序的重试。
+    startup = null;
+  } else if (!launch.warned && now >= launch.warnAt) {
+    launch.warned = true;
+    loadFailure(status === 'styled'
+      ? '流光样式已加载，仍在等待右上角圆环显示。你可以继续使用 Codex。'
+      : '流光仍在尝试连接窗口并加载样式。你可以继续使用 Codex。', launch);
+  }
+  return launch.pid;
 }
 
 function opened(app, uid) {
@@ -286,6 +369,16 @@ function opened(app, uid) {
   }
   if (!info) return loadFailure('未能确认 Codex 已启动，流光未加载。');
   if (info.pipe) {
+    // 自动重开前换版时，原监听器已退出，新监听器收不到启动器的输出。
+    // 只接续本机常驻程序刚创建的会话，单次试用和其他已有管道均不介入。
+    if (pid !== styledPID && info.recent && Number(info.parent) > 1) {
+      const parent = command('/bin/ps', ['-ww', '-p', info.parent, '-o', 'command=']);
+      if (parent.ok && parent.text.endsWith(' ' + base + '/glow.cjs --session ' + info.name + ' --locked')) {
+        styledPID = pid;
+        followStartup(pid, Date.now() - 31000);
+        return report(prefix + '已接续常驻启动，正在确认流光加载。');
+      }
+    }
     if (pid !== styledPID) report(prefix + '检测到已有匿名管道，保留当前会话。');
     return;
   }
@@ -320,18 +413,22 @@ function opened(app, uid) {
     if (!clients().length && !command('/bin/ps', ['-p', String(info.pid), '-o', 'pid=']).ok) {
       if (leaving() || clients().length) return;
       report(prefix + '已退出，正在为新窗口加载流光。');
+      const after = Date.now();
       const result = command(starter, ['--reopen', info.name]);
+      const started = result.ok && result.text.match(/^Codex PID ([1-9]\d*) 已启动，正在加载流光。$/m);
       const confirmation = result.ok && result.text.match(/Codex PID (\d+) 已接收流光样式/);
-      if (!confirmation) {
+      if (!started && !confirmation) {
         report(prefix + '未确认样式加载。' + result.text);
         return loadFailure('重新打开 Codex 后，仍无法确认流光是否已加载。');
       }
-      styledPID = Number(confirmation[1]);
-      const entry = result.text.indexOf('右上角流光入口已就绪') !== -1
-        ? '右上角流光入口已就绪。' : '启动时未确认右上角入口。';
+      styledPID = Number((started || confirmation)[1]);
       const notice = result.text.includes('未完成启动更新检查') ? '启动更新检查未完成，已使用本机版。' : '';
-      report(notice + 'Codex PID ' + styledPID + ' 已接收流光样式。' + entry);
-      if (entry.includes('未确认')) loadFailure('暂时无法确认流光是否已加载。若右上角已出现圆环，可忽略此提示。');
+      const mounted = result.text.includes('右上角流光入口已就绪');
+      const hidden = result.text.includes('待显示后确认右上角入口');
+      const entry = mounted ? '右上角流光入口已就绪。'
+        : hidden ? '窗口已隐藏，待显示后确认右上角入口。' : '启动时未确认右上角入口。';
+      if (started || !mounted) followStartup(styledPID, after, hidden);
+      report(notice + (started ? started[0] : 'Codex PID ' + styledPID + ' 已接收流光样式。' + entry));
       return;
     }
   }
@@ -371,7 +468,9 @@ function run(argv) {
       }
       const missing = pluginMissing();
       const list = clients();
+      const starting = checkStartup(list, missing);
       handlePrompt(list);
+      if (starting) { seen = starting; continue; }
       if (missing) continue;
       if (paused()) {
         multiple = false;

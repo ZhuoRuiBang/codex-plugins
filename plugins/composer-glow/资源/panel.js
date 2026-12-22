@@ -38,7 +38,7 @@ module.exports = function mountPanel(panel, appearance, { edit, flush, onRefresh
   const body = div(panel, 'panel-body');
   const inputs = [];
   const pressed = (b, on) => b.setAttribute('aria-pressed', String(on));
-  // 缩略图只用当前双色，悬停时由 CSS 演示一次，不触发消息发送或飞行动画线程。
+  // 三花猫保留原色，其余缩略图沿用当前双色。悬停时只播放 CSS 动画。
   function effectSample(button, effect) {
     const sample = svg(button, 'svg', { ...icon, width:26, height:26, viewBox:'0 0 26 26', class:effect });
     button.prepend(sample);
@@ -60,18 +60,57 @@ module.exports = function mountPanel(panel, appearance, { edit, flush, onRefresh
       svg(art, 'path', { stroke:b, d:'M10 21 13 20M17 18 19 16' });
       svg(art, 'path', { stroke:a, d:'M5 12 9 11M12 9 14 8' });
       svg(art, 'path', { ...arc, stroke:'var(--sample-tip)', d:'M15 7 20.5 6.5 20 12' });
+    } else if (effect === 'portal') {
+      art.setAttribute('transform','rotate(24 13 13)');
+      for (const [cy,stroke] of [[18,a],[8,b]]) {
+        const gate = svg(art, 'g', {});
+        svg(gate, 'ellipse', { cx:13, cy, rx:8, ry:2.9, stroke, 'stroke-width':1.65 });
+        svg(gate, 'path', { stroke:'var(--sample-tip)', 'stroke-width':1.6, d:cy === 18 ? 'M13 21v-4' : 'M13 9V5' });
+        if (cy === 8) svg(gate, 'circle', { cx:13, cy:5, r:1.65, fill:'var(--sample-tip)' });
+      }
+    } else if (effect === 'pounce') {
+      const fur = { fill:'#fff6df', stroke:'#604335', 'stroke-width':.92 };
+      svg(art, 'path', { ...fur, d:'M4.1 11.7L4.6 7.4Q4.8 6.1 6 6.9L9 8.8L11.5 8.5L14.6 5.9Q15.8 5.1 15.9 6.6L16.6 11C20.3 20.9 3.3 22.6 3.3 14.8Q3.3 13 4.1 11.7Z' });
+      svg(art, 'path', { fill:'#ef8d39', d:'M4.5 11.9L5.1 7L9.5 9Q8.5 13.4 4.5 11.9Z' });
+      svg(art, 'path', { fill:'#3e3535', d:'M10.6 8.9L15.3 5.8L16.6 11.2Q12.2 12.2 10.6 8.9Z' });
+      for (const [cx,cy] of [[8,14.1],[13.8,13.2]])
+        svg(art, 'circle', { cx, cy, r:1, fill:'#392826' });
+      svg(art, 'path', { stroke:'#603529', 'stroke-width':1, d:'M10.2 15.3Q11.4 16.8 12.3 15' });
+      svg(art, 'path', { ...fur, class:'paw', d:'M13.2 19Q15.6 18.6 17.2 15.9C19.4 12.8 23 15 20.7 18.1Q18.3 21.4 14.5 21.2Z' });
+      svg(art, 'path', { class:'star', fill:'#ffce42', stroke:'#b66f15', 'stroke-width':.7,
+        d:'M20.5 6.2L21.6 8.4L24 8.8L22.2 10.5L22.7 12.9L20.5 11.8L18.3 12.9L18.8 10.5L17 8.8L19.4 8.4Z' });
+    } else if (effect === 'stardust') {
+      svg(art, 'path', { fill:'var(--sample-tip)', d:'M13 5Q14 12 21 13Q14 14 13 21Q12 14 5 13Q12 12 13 5' });
+      for (const [cx, cy, fill] of [[7,8,a],[10,4,b],[18,7,b],[20,17,a],[9,19,b],[5,16,a]])
+        svg(art, 'circle', { cx, cy, r:1.1, fill });
+    } else if (effect === 'shimmer') {
+      svg(art, 'rect', { x:12, y:5.5, width:8, height:4, rx:2, fill:b });
+      svg(art, 'path', { stroke:a, 'stroke-width':1.8, d:'M6 13h12M6 16.5h14M6 20h7' });
+    } else if (effect === 'aurora') {
+      for (const [angle, color] of [[-21,a],[159,b]]) {
+        const track = svg(art, 'g', { transform:'rotate(' + angle + ' 13 13)' });
+        svg(track, 'path', { stroke:color, 'stroke-width':1.3, d:'M6 10.5A9 4.6 0 0 1 22 13' });
+        svg(track, 'circle', { cx:22, cy:13, r:1.85, fill:color });
+      }
+    } else if (effect === 'rain') {
+      svg(art, 'path', { stroke:a, 'stroke-width':1.5, d:'M6 7v4m0 3v1M20 10v4m0 3v1' });
+      svg(art, 'path', { stroke:b, 'stroke-width':1.5, d:'M11 4v2M16 6v2M10 19v2' });
+      svg(art, 'path', { stroke:'var(--sample-tip)', 'stroke-width':1.7, d:'M10 10l3 3-3 3M14 16h3' });
     }
   }
   function choices(parent, title, options, field) {
-    const group = div(parent, field === 'sendEffect' ? 'effect-options' : 'chips');
+    const samples = field === 'sendEffect' || field === 'loadingEffect';
+    const group = div(parent, samples ? 'effect-options' : 'chips');
+    if (field === 'loadingEffect') group.classList.add('loading-options');
     group.setAttribute('role', 'group');
     label(group, title);
     for (const [text, value] of options) {
       const b = button(group, '', text, () => edit({ [field]: value }));
-      if (field === 'sendEffect') effectSample(b, value);
+      if (samples) effectSample(b, value);
       inputs.push((draft, busy) => {
         pressed(b, draft[field] === value);
-        b.disabled = busy || (field !== 'mode' && draft.mode !== 'animated');
+        b.disabled = busy || (field === 'loadingEffect' ? draft.mode === 'off' :
+          field !== 'mode' && draft.mode !== 'animated');
       });
     }
     return group;
@@ -82,13 +121,15 @@ module.exports = function mountPanel(panel, appearance, { edit, flush, onRefresh
     return choices(row, title, options, field);
   }
   const modes = choices(body, '边框效果', appearance.modes, 'mode');
-  const hint = div(body, 'mode-hint', '任务中输入框带淡底色。「流光」另含输入和发送动效。');
+  const hint = div(body, 'mode-hint', '「流光」会播放对话加载、输入和发送动效。');
   hint.id = 'mode-hint';
   modes.setAttribute('aria-describedby', hint.id);
-  const effects = animationSetting('发射效果', appearance.sendEffects, 'sendEffect');
+  animationSetting('发射效果', appearance.sendEffects, 'sendEffect');
+  const loading = animationSetting('对话加载', appearance.loadingEffects, 'loadingEffect');
+  inputs.push(draft => loading.classList.toggle('still', draft.mode !== 'animated'));
   function setEffectColors({ first, second }) {
-    effects.style.setProperty('--sample-a', first);
-    effects.style.setProperty('--sample-b', second);
+    body.style.setProperty('--sample-a', first);
+    body.style.setProperty('--sample-b', second);
   }
   const picker = mountPalettes(div(body, 'cg-palettes'), appearance, { edit, flush, preview, change });
   inputs.push(picker.update);

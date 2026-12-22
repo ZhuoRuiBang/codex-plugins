@@ -1,0 +1,248 @@
+/* 提示在分栏内叠放，消息就绪时仅交替改变透明度。 */
+@media screen and (forced-colors: none) {
+  body:not([data-desktop-starting]) .relative.flex-1 > .cg-opening:not(
+    :is([hidden], [inert], [aria-hidden="true"], [data-codex-inactive-chat-pane], [data-app-shell-active-page="false"]) *
+  ) {
+    display: var(--cg-display, block);
+  }
+}
+.cg-opening {
+  display: none;
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  overflow: hidden;
+  contain: strict;
+  container-type: size;
+  pointer-events: none;
+  user-select: none;
+  --cg-ice: var(--cg-a, #59eaff);
+  --cg-lilac: var(--cg-b, #d0a1ff);
+  opacity: 0;
+}
+.cg-opening[data-cg-ready] {
+  opacity: 1;
+  animation: var(--cg-still, cg-open-appear 270ms cubic-bezier(.32, 0, .32, 1));
+}
+.cg-opening[data-cg-ready]:has(> .cg-history) { animation-duration: 145ms }
+:root[data-reduced-motion="true"] .cg-opening { --cg-still: none }
+@media (prefers-reduced-motion: reduce), (update: slow), (update: none) {
+  .cg-opening { --cg-still: none }
+}
+@keyframes cg-open-appear { from { opacity: 0 } }
+.cg-opening .cg-open-center {
+  position: absolute;
+  inset: 0 0 clamp(72px, 21%, 164px);
+}
+/* 定位与动画分开，避免缩放和旋转移动分栏中心。 */
+.cg-open-center > :is(.cg-spark, .cg-aurora),
+.cg-dust > div,
+.cg-dust::before {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  translate: -50% -50%;
+  pointer-events: none;
+}
+@container (width < 96px) or (height < 96px) {
+  .cg-open-center { display: none }
+}
+
+/* 星尘聚合。光晕固定，四张矢量图只做变换和淡入淡出。 */
+.cg-dust {
+  position: absolute;
+  inset: 0;
+  container-type: size;
+  --cg-glint: light-dark(#55578c, #fff);
+}
+.cg-dust::before {
+  content: "";
+  width: min(94cqmin, 420px);
+  aspect-ratio: 1;
+  background:
+    radial-gradient(closest-side, color-mix(in srgb, var(--cg-ice) 32%, transparent), transparent 25%),
+    radial-gradient(closest-side at 39% 44%, color-mix(in srgb, var(--cg-ice) 18%, transparent), transparent),
+    radial-gradient(closest-side at 61% 56%, color-mix(in srgb, var(--cg-lilac) 24%, transparent), transparent);
+}
+/* 只移动外层，内部的矢量路径保持静止。 */
+.cg-open-center svg { display: block; width: 100%; height: auto }
+.cg-dust > .cg-sphere {
+  width: min(48.4cqmin, 216px);
+  animation: var(--cg-still, cg-open-spin 17s linear infinite);
+}
+.cg-dust > .cg-sphere:first-child {
+  opacity: .48;
+  animation-direction: reverse;
+  animation-duration: 26s;
+}
+.cg-dust > .cg-infall {
+  width: min(97cqw, 136cqh, 608px);
+  opacity: .65;
+  animation: var(--cg-still, cg-open-infall 3.6s linear infinite);
+}
+.cg-dust > .cg-infall:last-child { animation-delay: -1.8s }
+@keyframes cg-open-spin { from { transform: rotate(0turn) } to { transform: rotate(1turn) } }
+@keyframes cg-open-infall {
+  0% { transform: rotate(-12deg) scale(1); opacity: 0 }
+  28%, 62% { opacity: .94 }
+  100% { transform: rotate(20deg) scale(.38); opacity: 0 }
+}
+.cg-opening .cg-spark {
+  width: min(8cqw, 8.5cqh, 44px);
+  height: auto;
+  aspect-ratio: 1;
+  fill: light-dark(#252941, #fff);
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--cg-ice) 65%, transparent), transparent);
+  animation: var(--cg-still, cg-open-breathe 2s ease-in-out infinite);
+}
+@keyframes cg-open-breathe {
+  0%, 100% { transform: scale(.84) }
+  50% { transform: scale(1.02) }
+}
+
+/* 消息显影。第一行是右侧气泡，下方各行错开 135ms。 */
+.cg-opening .cg-history {
+  position: absolute;
+  inset: 15cqh 0 auto;
+  margin: auto;
+  width: min(82%, 620px);
+  display: flex;
+  flex-direction: column;
+  font-size: clamp(13px, 3.4cqw, 16px);
+  --cg-bar: clamp(6px, 2.15cqh, 12px);
+  --cg-gap: calc(1.7em - var(--cg-bar));
+  gap: var(--cg-gap);
+}
+.cg-history > i {
+  background: light-dark(#e0e2e9, #383942);
+  border-radius: 6px;
+  height: var(--cg-bar);
+  overflow: hidden;
+  position: relative;
+}
+.cg-history > i:first-child {
+  align-self: flex-end;
+  width: min(85%, 8em + 28px);
+  height: calc(1.7em + 16px);
+  border-radius: 18px;
+  margin-bottom: calc(clamp(7px, 2.7cqh, 16px) - var(--cg-gap) / 2);
+  --cg-box: light-dark(#f4f5f8, #26272c);
+  background: linear-gradient(110deg, color-mix(in srgb, var(--cg-ice) 11%, var(--cg-box)),
+    color-mix(in srgb, var(--cg-lilac) 18%, var(--cg-box)));
+}
+.cg-history > i:nth-child(2) { width: 73% }
+.cg-history > i:nth-child(3) { width: 99% }
+.cg-history > i:nth-child(4) { width: 89% }
+.cg-history > i:nth-child(5) { width: 47% }
+.cg-history > i::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  opacity: .68;
+  background: linear-gradient(100deg, transparent 6%, color-mix(in srgb, var(--cg-ice) 55%, transparent) 38%,
+    var(--cg-ice) 49%, var(--cg-lilac) 67%, transparent 94%);
+  animation: var(--cg-still, cg-open-write 1.9s calc(var(--cg-line) * .135s - .36s) linear infinite backwards);
+}
+@container (height < 260px) {
+  .cg-opening .cg-history { top: 8cqh; gap: 4cqh }
+  .cg-history > i:nth-child(n+4) { display: none }
+}
+@keyframes cg-open-write {
+  from { transform: translateX(-96%) }
+  to { transform: translateX(96%) }
+}
+
+/* 极光星轨。一次绘好两段尾光，把同一圆周投影到倾斜椭圆上。 */
+.cg-open-center > .cg-aurora {
+  --cg-east: light-dark(color-mix(in srgb, var(--cg-ice) 60%, #163462), var(--cg-ice));
+  --cg-west: light-dark(color-mix(in srgb, var(--cg-lilac) 66%, #403164), var(--cg-lilac));
+  --cg-flatten: calc(20 / 53);
+  width: min(55cqw, 45cqh, 160px);
+  aspect-ratio: 1;
+  rotate: -21deg;
+  background: radial-gradient(ellipse 50% 30%, color-mix(in srgb, var(--cg-ice) 8%, transparent), transparent);
+}
+.cg-aurora::before, .cg-aurora > i {
+  position: absolute;
+  inset: 0;
+}
+.cg-aurora::before {
+  content: "";
+  background: conic-gradient(from 90deg,
+    transparent 11%, var(--cg-west) 50%, transparent 50% 61%, var(--cg-east) 100%);
+  mask-image: radial-gradient(closest-side, transparent 63%, #000 66.25%, transparent 69.5%);
+  transform: scaleY(var(--cg-flatten));
+  animation: var(--cg-still, cg-open-tail 2.8s linear infinite);
+}
+.cg-aurora > i {
+  --cg-orbit-x: 33.125%;
+  color: var(--cg-east);
+  background: radial-gradient(closest-side, white 2%, currentColor 4%, transparent 6%,
+    color-mix(in srgb, currentColor 22%, transparent) 7%, transparent 16%);
+  transform: translateX(var(--cg-orbit-x));
+  animation: var(--cg-still, cg-open-orbit 2.8s linear infinite);
+}
+.cg-aurora > i + i { --cg-orbit-x: -33.125%; color: var(--cg-west) }
+@keyframes cg-open-tail {
+  from { transform: scaleY(var(--cg-flatten)) rotate(0turn) }
+  to { transform: scaleY(var(--cg-flatten)) rotate(1turn) }
+}
+/* 位移后抵消旋转和压缩，光点沿椭圆移动时仍为正圆。 */
+@keyframes cg-open-orbit {
+  from { transform: scaleY(var(--cg-flatten)) rotate(0turn) translateX(var(--cg-orbit-x)) rotate(0turn) scaleY(2.65) }
+  to { transform: scaleY(var(--cg-flatten)) rotate(1turn) translateX(var(--cg-orbit-x)) rotate(-1turn) scaleY(2.65) }
+}
+
+/* 代码雨。窄分栏只裁掉两侧，字符大小和每次下落的距离不变。 */
+.cg-open-center > .cg-rain {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  max-width: 768px;
+  max-height: 440px;
+  container-type: size;
+  --cg-rain-a: light-dark(color-mix(in srgb, var(--cg-ice) 46%, #073352), var(--cg-ice));
+  --cg-rain-b: light-dark(color-mix(in srgb, var(--cg-lilac) 50%, #14204a), var(--cg-lilac));
+  --cg-rain-tip: light-dark(color-mix(in srgb, var(--cg-ice) 26%, #102538),
+    color-mix(in srgb, var(--cg-ice) 24%, white));
+}
+.cg-rain-curtain {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  /* 只在上下边缘淡入淡出，给每列的亮头留出更长的可见行程。 */
+  mask-image: linear-gradient(transparent, #000 13% 83%, transparent),
+    radial-gradient(ellipse 50% 110%, transparent 12%, #000 24% 62%, transparent);
+  mask-composite: intersect;
+}
+.cg-rain-curtain > div {
+  position: absolute;
+  inset: 0 0 auto;
+  animation: var(--cg-still, cg-open-rain 1.5s linear infinite);
+}
+.cg-rain-curtain > div + div { animation-duration: 2.4s }
+.cg-rain-curtain svg {
+  height: 768px;
+  font: 12px ui-monospace, Menlo, monospace;
+  font-variant-ligatures: none;
+}
+@keyframes cg-open-rain { from { transform: translateY(-300px) } to { transform: translateY(0) } }
+.cg-rain-prompt {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  translate: -50% -50%;
+  width: min(14cqw, 22cqh, 68px);
+}
+.cg-rain-prompt i {
+  position: absolute;
+  bottom: 13%;
+  left: 51%;
+  width: 39%;
+  height: 10%;
+  border-radius: 6px;
+  background: var(--cg-rain-a);
+  animation: var(--cg-still, cg-open-caret 1.45s ease-in-out infinite alternate);
+}
+@keyframes cg-open-caret { from { opacity: .24 } to { opacity: 1 } }
+.cg-rain[data-paused] :is(.cg-rain-curtain > div, .cg-rain-prompt i) { animation-play-state: paused }

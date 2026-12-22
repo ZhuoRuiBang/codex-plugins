@@ -89,14 +89,19 @@
       left: -76px; top: -76px; width: 152px; height: 152px;
       background: radial-gradient(circle, color-mix(in srgb,var(--cg-side) 73%,transparent), transparent 76px);
     }
+    /* 只有带绕边层的气泡和排队行需要定位。零优先级保留宿主已有的定位方式。 */
+    :where([data-user-message-bubble]:has(> .cg-message-pass),
+           [data-composer-rail-item] .group:has(> .cg-message-pass)) {
+      position: relative;
+    }
     :root:not([data-reduced-motion="true"]) .cg-message-pass {
       opacity: 0;
-      position: fixed;
-      top: 0;
-      left: 0;
-      transform-origin: 0 0;
-      z-index: 2147483644;
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      z-index: 12;
       pointer-events: none;
+      user-select: none;
       box-sizing: border-box;
       contain: strict;
       padding: var(--cg-width, 1px);

@@ -260,22 +260,31 @@ function watchGlowFlow(appearance, onIdle) {
     introBreath = null;
   }
   // 启动时只呼吸一次。预览页直接定位同一段 CSS 动画，支持暂停、慢放和回拖。
-  function showIntroBreath(elapsed) {
+  function showIntroBreath(elapsed, startedAt = performance.now()) {
     if (elapsed < 0) return stopIntroBreath();
-    if (!introBreath) {
-      if (events.signal.aborted || document.hidden) return;
+    if (events.signal.aborted) return;
+    const breath = introBreath ??= { startedAt, preview:elapsed != null };
+    if (!breath.preview) {
+      // 与 cg-window-intro 共用触边时刻。窗口重新显示时只播放剩余的呼吸。
+      elapsed = Math.max(0, performance.now() - breath.startedAt);
+      if (elapsed >= 1800) return stopIntroBreath();
+    }
+    if (document.hidden) return;
+    if (!breath.tracks) {
       syncFrame();
-      if (taskSeen || document.querySelector('[data-cg-launch]')) return;
+      if (taskSeen || document.querySelector('[data-cg-launch]')) return stopIntroBreath();
       // 主界面已就绪时，标题栏可能还没完成首次定位。
       if (!frame.isConnected) document.body.append(frame);
       frame.setAttribute('data-cg-intro', '');
       const tracks = frame.getAnimations({ subtree:true }).filter(a => a.animationName === 'cg-window-intro');
-      introBreath = { tracks, preview:elapsed != null };
       if (!tracks.length) return stopIntroBreath();
-      if (elapsed == null) tracks[0].onfinish = stopIntroBreath;
+      breath.tracks = tracks;
+      if (!breath.preview) tracks[0].onfinish = () => {
+        if (introBreath === breath) stopIntroBreath();
+      };
       else for (const track of tracks) track.pause();
     }
-    if (elapsed != null) for (const track of introBreath.tracks) track.currentTime = elapsed;
+    for (const track of breath.tracks) track.currentTime = elapsed;
   }
   function retime(animation, duration) {
     const time = animation.currentTime, previous = animation.effect.getComputedTiming().duration;
@@ -284,7 +293,7 @@ function watchGlowFlow(appearance, onIdle) {
     // 预排的绕边在命中前时间为负。只缩放播放进度，不能缩放剩余等待时间。
     if (time > 0) animation.currentTime = time * duration / previous;
   }
-  // 气泡由宿主管理。在独立图层上描一次边，滚动时跟随，汇合后立即移除。
+  // 绕边层随气泡一起滚动和回弹，汇合后立即移除。
   function stopPasses() {
     for (const entry of passes) entry.stop();
   }
@@ -293,66 +302,86 @@ function watchGlowFlow(appearance, onIdle) {
     const entry = { stop, tracks };
     const light = beamLayer('cg-message-pass', 2);
     const style = light.style;
-    // 独立图层在输入框外，默认色也要覆盖已保存的根节点配色。
+    // 沿用发射时的配色，避免气泡和排队行继承到不同的设置。
     style.setProperty('--cg-ice', colors.first);
     style.setProperty('--cg-lilac', colors.second);
     style.setProperty('--cg-center', colors.center || '#fff');
     style.setProperty('--cg-width', colors.width + 'px');
-    let frame, w, h, previous, lastTarget;
+    let route, scrollTrack;
+    const resize = new ResizeObserver(([{ contentRect }]) => {
+      // 旧节点隐藏或被移除时由可见性回调接手，避免提前取消新气泡的绕边。
+      if (light.isConnected && contentRect.width && contentRect.height) attach(light.parentElement);
+    });
+    const visibility = new IntersectionObserver(entries => {
+      if (!passes.has(entry) || entries.at(-1).isIntersecting) return;
+      // 宿主可能替换整个气泡，也可能只重写内容。复用原光层和进度，真正滚出视口才收尾。
+      const sample = getBubble(performance.now());
+      // 飞行中临时气泡可能先卸载、下一帧才换成正式气泡。由飞行跟踪负责限时重接或取消。
+      if (sample === null) return;
+      const next = sample?.target;
+      if (!next || light.parentElement === next) return stop();
+      attach(next);
+    });
     function schedule(hit) {
       for (const track of tracks) track.startTime = hit;
       border?.schedule(hit);
     }
     function stop() {
       if (!passes.delete(entry)) return;
-      cancelAnimationFrame(frame);
+      resize.disconnect();
+      visibility.disconnect();
+      scrollTrack?.cancel();
       for (const track of tracks) track.cancel();
       tracks.length = 0;
       light.remove();
       if (!passes.size) onIdle?.();
     }
-    function follow(now) {
-      const sample = getBubble(now);
-      if (!sample || sample.rect.bottom < 0 || sample.rect.top >= innerHeight) return stop();
-      const { target, rect } = sample;
-      // 滚动和静止时复用布局尺寸。入场缩放只更新变换，换行或换节点再计算路径。
-      const replaced = target !== lastTarget;
-      const resized = replaced || rect.width !== previous.width || rect.height !== previous.height;
-      const width = resized ? target.offsetWidth : w, height = resized ? target.offsetHeight : h;
-      if (!width || !height) return stop();
-      if (replaced || width !== w || height !== h) {
-        w = width; h = height;
-        lastTarget = target;
-        const r = radiusFor(getComputedStyle(target).borderTopLeftRadius, w, h);
-        Object.assign(style, { width:w+'px', height:h+'px', borderRadius:r+'px' });
-        const { keys, baseDuration, trail } = path(w, h, r, false);
-        const duration = baseDuration * glowSendDurationFactor(factor);
-        style.setProperty('--cg-reach-x', trail.x + 'px');
-        style.setProperty('--cg-reach-y', trail.y + 'px');
-        if (tracks.length) {
-          tracks.forEach((track, i) => {
-            track.effect.setKeyframes(keys[i]);
-            retime(track, duration);
-          });
-        } else {
-          // 在飞行开始时就提交绕边，命中时无需等页面回调再创建图层。
-          if (performance.now() >= impactTime + duration) return stop();
-          document.body.append(light);
-          for (const el of [light, ...light.querySelectorAll('i')])
-            tracks.push(el.animate(keys[tracks.length], { duration, easing:'linear' }));
-          schedule(impactTime);
-          tracks[0].onfinish = stop;
-        }
+    function attach(target) {
+      if (!passes.has(entry)) return;
+      if (!target) return stop();
+      // 与输入框一样按局部尺寸生成路径。滚动和 transform 不改变布局尺寸。
+      const w = target.clientWidth, h = target.clientHeight;
+      if (!w || !h) return stop();
+      const moved = light.parentElement !== target;
+      if (!moved && route.w === w && route.h === h) return;
+      const css = getComputedStyle(target);
+      const r = radiusFor(css.borderTopLeftRadius, w, h);
+      const range = css.overflowY === 'auto' || css.overflowY === 'scroll' ? target.scrollHeight - h : 0;
+      if (moved) {
+        visibility.takeRecords();
+        target.append(light);
       }
-      if (resized || previous.left !== rect.left || previous.top !== rect.top) {
-        style.transform = 'translate('+rect.left+'px,'+rect.top+'px) scale('+rect.width/w+','+rect.height/h+')';
-        previous = rect;
+      // 只有气泡本身能滚动时才抵消正文的位移。由浏览器同步，不监听对话滚动。
+      scrollTrack?.cancel();
+      if (range > 0 && typeof ScrollTimeline === 'function') {
+        scrollTrack = light.animate({ transform:['translateY(0)', 'translateY('+range+'px)'] },
+          { timeline:new ScrollTimeline({ source:target, axis:'y' }), fill:'both' });
       }
-      frame = requestAnimationFrame(follow);
+      if (route && route.w === w && route.h === h && route.r === r) return;
+      route = path(w, h, r, false);
+      const { keys, baseDuration, trail } = route;
+      const duration = baseDuration * glowSendDurationFactor(factor);
+      style.setProperty('--cg-reach-x', trail.x + 'px');
+      style.setProperty('--cg-reach-y', trail.y + 'px');
+      if (tracks.length) {
+        tracks.forEach((track, i) => {
+          track.effect.setKeyframes(keys[i]);
+          retime(track, duration);
+        });
+      } else {
+        // 在飞行开始时就提交绕边，命中时无需等页面回调再创建图层。
+        if (performance.now() >= impactTime + duration) return stop();
+        for (const el of [light, ...light.querySelectorAll('i')])
+          tracks.push(el.animate(keys[tracks.length], { duration, easing:'linear' }));
+        schedule(impactTime);
+        tracks[0].onfinish = tracks[0].oncancel = stop;
+        resize.observe(light, { box:'border-box' });
+        visibility.observe(light);
+      }
     }
     passes.add(entry);
-    follow();
-    return { stop, schedule, get startTime() { return tracks[0]?.startTime; } };
+    attach(getBubble()?.target);
+    return { stop, schedule, attach, get startTime() { return tracks[0]?.startTime; } };
   }
   function syncIteration(loop) {
     if (!distances || !loop?.route) return;
@@ -390,7 +419,16 @@ function watchGlowFlow(appearance, onIdle) {
     for (const [el, loop] of loops) if (loop.visible && el.isConnected) return true;
     return false;
   }
+  function mayChangeTask(nodes) {
+    // 文本替换和普通叶节点不可能增减输入框或任务按钮。保留整棵子树移动的检查。
+    for (const node of nodes) {
+      if (node.nodeType === 1 && (node.childElementCount || node.localName === 'button' ||
+          node.hasAttribute('data-composer-surface-variant'))) return true;
+    }
+    return false;
+  }
   function affectsTask(record) {
+    if (record.type === 'childList') return mayChangeTask(record.addedNodes) || mayChangeTask(record.removedNodes);
     if (record.attributeName === 'class' || record.attributeName === 'aria-label' ||
         record.attributeName === 'data-composer-voice-start') return record.target.localName === 'button';
     return true;
@@ -429,7 +467,7 @@ function watchGlowFlow(appearance, onIdle) {
     observer.observe(el, { box:'border-box' });
   }
   function visibility() {
-    if (document.hidden && !introBreath?.preview) stopIntroBreath();
+    if (!document.hidden && introBreath && !introBreath.preview) showIntroBreath();
     for (const [el, loop] of loops) followLoop(el, loop);
     listenForCycles();
   }

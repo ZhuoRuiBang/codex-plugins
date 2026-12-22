@@ -22,6 +22,7 @@
   header [role=group] { padding:3px; gap:0; border-radius:12px; background:#1c1f20; font-variant-numeric:tabular-nums }
   .track { height:clamp(194px,100svh - 340px,310px); display:grid; align-content:center; justify-items:end;
     padding-bottom:clamp(48px,11svh,76px); box-sizing:border-box }
+  header:has([data-effect=pounce][aria-pressed=true]) + .track { padding-block:60px clamp(22px,100svh - 534px,76px) }
   .bubble { margin:0; padding:7px 15px; background:#292c2d; border-radius:18px; font-size:15px; line-height:1.4; overflow-wrap:anywhere;
     max-width:min(72%,440px); max-height:min(5.6em,22svh); overflow:auto; scrollbar-width:thin; white-space:pre-wrap }
   .composer { position:relative; background:#242627; padding:16px; border-radius:23px }
@@ -45,12 +46,16 @@
     .quiet { display:block; color:#d6dfdd }
     header [role=group], label { display:none }
   }
-  @media (max-width:540px) {
-    h1 { width:100% }
+  @media (max-width:620px) {
+    header .effects { order:1; width:100%; flex-wrap:wrap }
+    .effects button { flex:1 }
     header { justify-content:space-between }
     button { padding:9px }
     small { width:100% }
     .bubble { max-width:85% }
+  }
+  @media (max-width:345px) {
+    .effects button { padding-inline:4px }
   }
 </style>
 <main>
@@ -89,6 +94,9 @@
 <script src="flow.js"></script>
 <script src="charge.js"></script>
 <script src="beam.js"></script>
+<script src="trails.js"></script>
+<script src="pounce.js"></script>
+<script src="hybrid.js"></script>
 <script src="flight.js"></script>
 <script src="send.js"></script>
 <script>
@@ -98,26 +106,34 @@
   const rates = root.querySelectorAll('.rates button');
   const style = root.style;
   const mint = { ...GlowAppearance.defaults, first:'#76de58', second:'#1ed4bb', speed:450, width:2 };
+  const requested = GlowAppearance.resolveSendEffect(location.hash.slice(1));
+  const preset = GlowAppearance.sendEffects.find(([,id]) => requested === id);
+  if (preset) mint.sendEffect = preset[1];
+  const example = '今晚有星星，抬头看看。';
+  if (mint.sendEffect === 'pounce') editor.value = example;
   for (const [key,value] of Object.entries(GlowAppearance.variables(mint))) style.setProperty(key,value);
   const effects = get('.effects');
   for (const [name,value] of GlowAppearance.sendEffects) {
     const choice = document.createElement('button');
     choice.textContent = name;
+    choice.dataset.effect = value;
     choice.ariaPressed = String(value === mint.sendEffect);
     choice.onclick = () => {
       for (const item of effects.children) item.ariaPressed = String(item === choice);
       style.setProperty('--cg-send-effect',value);
+      get('#renderer').textContent = '';
+      sending.refresh();
     };
     effects.append(choice);
   }
   const flow = watchGlowFlow(GlowAppearance, end);
   root.append(flow.frame);
   flow.setSpeed(mint.speed);
-  let playing = false, turn = 0;
+  let playing = false, turn = 0, demo = false;
   const sending = watchGlowSend(GlowAppearance, flow, root, {
     idle:end, worker:true,
     renderer(mode) {
-      get('#renderer').textContent = mode === 'worker' ? '独立线程 · ' : '兼容模式 · ';
+      get('#renderer').textContent = mode === 'hybrid' ? '混合绘制 · ' : mode === 'worker' ? '独立线程 · ' : '兼容模式 · ';
     }
   });
   function render() {
@@ -132,6 +148,8 @@
     // 飞行、撞击和沿边绕行共用实际完成信号，慢放时无需猜测收尾时长。
     if (!playing || sending.busy) return;
     playing = false;
+    if (demo && turn === 1 && !editor.value && document.activeElement !== editor) editor.value = example;
+    demo = false;
     render();
   }
   button.onclick = () => {
@@ -148,7 +166,8 @@
     }
     render();
   };
-  editor.oninput = hold.onchange = render;
+  editor.oninput = () => { demo = false; render(); };
+  hold.onchange = render;
   editor.onkeydown = event => {
     if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || event.shiftKey || event.repeat) return;
     event.preventDefault();
@@ -169,6 +188,12 @@
     sending.setFactor(i+1);
   });
   render();
+  // 直达链接仅在本地演示一次。预览结束保留例句，方便切换慢放重播。
+  if (mint.sendEffect === 'pounce' && !document.hidden &&
+      matchMedia('(prefers-reduced-motion:no-preference) and (forced-colors:none) and (update:fast)').matches) {
+    demo = true;
+    button.click();
+  }
 })();
 </script>
 </html>
