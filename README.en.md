@@ -128,7 +128,7 @@ Open the ring menu and click **检查版本** (Check version), then **立即更�
 <summary>Automatic updates and older versions</summary>
 
 - When you follow `main`, quitting Codex normally triggers a background check and download. The next launch picks up downloaded updates. Closing a window or force-quitting skips the exit check. Pinned versions, local sources, and paused installations skip automatic checks.
-- Version 1.4.7 and later support **立即更新**. You can update from 1.5.2 or 1.5.3 to 1.5.4 without restarting. Older releases may prompt you to reopen Codex to update the launcher or helper.
+- Version 1.4.7 and later support **立即更新**. If you update to 1.5.5 while Codex is open, restart Codex once to load the updated helper. If the panel already shows 1.5.5 at launch, you’re all set.
 - On 1.4.6 or earlier, ask Codex to verify that `glow-local` follows this repository’s `main` branch, refresh the marketplace, and update `composer-glow@glow-local` in place.
 
 </details>
@@ -137,6 +137,7 @@ Open the ring menu and click **检查版本** (Check version), then **立即更�
 
 | Version | Highlights |
 | --- | --- |
+| [v1.5.5](https://github.com/ZhuoRuiBang/codex-plugins/tree/v1.5.5) | Renamed 输入框流光 to Composer Glow · Codex 流光 and kept existing settings. Both READMEs now include separate demos for startup, sending, thread loading, and customization. |
 | [v1.5.4](https://github.com/ZhuoRuiBang/codex-plugins/tree/v1.5.4) | Balanced the spacing around Check version and removed an extra gap in narrow windows. |
 | [v1.5.3](https://github.com/ZhuoRuiBang/codex-plugins/tree/v1.5.3) | Fixed skipped startup and exit animations. All six strokes now start together once the window appears. |
 | [v1.5.2](https://github.com/ZhuoRuiBang/codex-plugins/tree/v1.5.2) | Added Star Jump, four thread-loading effects, and automatic recovery on slow launches. |
