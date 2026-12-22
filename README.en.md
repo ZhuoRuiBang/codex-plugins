@@ -22,25 +22,25 @@ While a task is running in any pane, the window border pulses and two lights tra
 
 Six streams of light fly in from the edges and **trace the icon in six simultaneous strokes**. When Codex is ready, the icon scatters into sparks that light up the window border.
 
-![Six strokes trace the startup icon together before sparks reach the window edges](docs/media/startup.gif)
+[![Six strokes trace the startup icon together before sparks reach the window edges](docs/media/startup.webp)](docs/media/startup.webp?raw=true)
 
 ## Send effects
 
 Sparks gather at the send button as you type or paste, and scatter as you delete. Watch all three effects at half speed, starting with **Energy Burst** (the default), then **Classic Beam** and **Star Jump**.
 
-![An energy burst, a beam, and a trail of stars through two portals travel from the send button to the message bubble](docs/media/send.gif)
+[![An energy burst, a beam, and a trail of stars through two portals travel from the send button to the message bubble](docs/media/send.webp)](docs/media/send.webp?raw=true)
 
 ## Thread loading
 
 You can keep typing while a thread opens. If it takes longer than 150 ms, the loading effect appears. The clip shows **Stardust**, **Message Shimmer**, **Aurora Orbit** (the default), and **Code Rain**, in that order.
 
-![A loading animation plays above the composer while the thread opens](docs/media/loading.gif)
+[![A loading animation plays above the composer while the thread opens](docs/media/loading.webp)](docs/media/loading.webp?raw=true)
 
 ## Customization
 
 Pick one of six presets or save your own two-color palette. Adjust each border’s thickness separately and drag points on the speed curve to speed up or slow down the lights around the composer.
 
-![The preview on the left responds as the settings panel on the right switches colors, changes border widths and speed, and saves a custom palette](docs/media/customize.gif)
+[![The preview on the left responds as the settings panel on the right switches colors, changes border widths and speed, and saves a custom palette](docs/media/customize.webp)](docs/media/customize.webp?raw=true)
 
 <p align="center"><sub>The first three clips come from the plugin’s preview pages. The fourth shows the actual settings panel in an isolated demo.</sub></p>
 
