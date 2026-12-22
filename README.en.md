@@ -1,0 +1,144 @@
+<p align="center">
+  <img src="plugins/composer-glow/assets/glow.svg" width="72" height="72" alt="">
+</p>
+
+<h1 align="center">Composer Glow</h1>
+
+<p align="center"><strong>See at a glance when Codex is working.</strong><br>
+A two-color glow for Codex on macOS.</p>
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#startup-animation">Startup</a> ·
+  <a href="#send-effects">Send</a> ·
+  <a href="#thread-loading">Loading</a> ·
+  <a href="#customization">Style</a> ·
+  <a href="README.md" lang="zh-CN">中文</a>
+</p>
+
+While a task is running in any pane, the window border pulses and two lights travel around the composer. Both borders settle into a still gradient when the last task finishes or stops.
+
+## Startup animation
+
+Six streams of light fly in from the edges and **trace the icon in six simultaneous strokes**. When Codex is ready, the icon scatters into sparks that light up the window border.
+
+![Six strokes trace the startup icon together before sparks reach the window edges](docs/media/startup.gif)
+
+## Send effects
+
+Sparks gather at the send button as you type or paste, and scatter as you delete. Watch all three effects at half speed, starting with **Energy Burst** (the default), then **Classic Beam** and **Star Jump**.
+
+![An energy burst, a beam, and a trail of stars through two portals travel from the send button to the message bubble](docs/media/send.gif)
+
+## Thread loading
+
+You can keep typing while a thread opens. If it takes longer than 150 ms, the loading effect appears. The clip shows **Stardust**, **Message Shimmer**, **Aurora Orbit** (the default), and **Code Rain**, in that order.
+
+![A loading animation plays above the composer while the thread opens](docs/media/loading.gif)
+
+## Customization
+
+Pick one of six presets or save your own two-color palette. Adjust each border’s thickness separately and drag points on the speed curve to speed up or slow down the lights around the composer.
+
+![The preview on the left responds as the settings panel on the right switches colors, changes border widths and speed, and saves a custom palette](docs/media/customize.gif)
+
+<p align="center"><sub>The first three clips come from the plugin’s preview pages. The fourth shows the actual settings panel in an isolated demo.</sub></p>
+
+<details>
+<summary>Try the first three demos in your browser before installing</summary>
+
+[Download the repository ZIP](https://github.com/ZhuoRuiBang/codex-plugins/archive/refs/heads/main.zip) and extract it with its folder structure intact. Open any of these files under `plugins/composer-glow/资源/` in a browser.
+
+- [Startup](plugins/composer-glow/资源/启动预览.html) — Select **A 六笔齐绘** and drag the timeline to see the six strokes and final burst.
+- [Send](plugins/composer-glow/资源/发送预览.html) — Select **星空跃** (Star Jump), type a message, and press Return.
+- [Loading](plugins/composer-glow/资源/对话加载预览.html) — Switch between four effects, color presets, and light or dark mode.
+
+</details>
+
+## Install
+
+You’ll need **Codex for macOS** with support for Git plugin marketplaces. First use installs a [local helper and a macOS login item](#privacy-and-local-helper).
+
+Start a new Codex thread and paste this request.
+
+```text
+Use Codex plugin commands to install
+and enable composer-glow@glow-local
+from the main branch of GitHub repo
+ZhuoRuiBang/codex-plugins without
+quitting Codex or changing my settings
+(ask first if the source differs).
+```
+
+Look for **Composer Glow · Codex 流光** or its earlier name **输入框流光**. Both use the same ID, `composer-glow@glow-local`. Already installed? [Update in place](#updates).
+
+<details>
+<summary>Install from the marketplace or terminal</summary>
+
+In **Plugins → Add → Add marketplace**, enter `https://github.com/ZhuoRuiBang/codex-plugins.git` as the source. Set the Git ref to `main` and leave sparse paths blank. Under **Personal → 本机流光**, search for `Composer Glow` or `输入框流光`. Check that the source is `glow-local` and install the plugin.
+
+For a terminal install, run the commands below. If you already have this marketplace, verify its source and run only the second line.
+
+```sh
+codex plugin marketplace add https://github.com/ZhuoRuiBang/codex-plugins.git --ref main
+codex plugin add composer-glow@glow-local
+```
+
+</details>
+
+## First launch
+
+1. Type `@` in a new thread, select the plugin, and ask **“Check my glow status.”**
+2. Once automatic loading is enabled, save your work, quit Codex with **⌘Q**, and reopen it from the official app icon in the Dock. The window may reopen once during setup.
+3. Open a thread and click the cyan and purple ring in the upper right. Send a message to see the borders in motion.
+
+If the ring is missing, select the plugin in a new thread and ask **“Reload Composer Glow.”** If you still don’t see it, ask for the plugin status and follow the recovery instructions.
+
+## Settings guide
+
+The settings panel uses Chinese labels. You can also select the plugin with `@` and ask in English.
+
+> Use the Sea Salt palette, set the speed to 210 pixels per second, and switch the send effect to Star Jump (星空跃).
+
+| Control | What it changes |
+| --- | --- |
+| 流光<br>静态<br>隐藏 | Animate the borders, keep them still, or hide them. macOS Reduce Motion also turns off animation. |
+| 发射效果<br>对话加载 | Choose how messages travel and how threads load. |
+| 自定义 → 新增 | Save your own color pair alongside the six presets. |
+| 输入框粗细 | Adjust the composer border. Speed and direction affect only this border. |
+| 外圈粗细 | Adjust the thickness of the window border. |
+
+## Compatibility
+
+- Keep Codex in `/Applications` and use the default `~/.codex` configuration directory. You’ll need Git, `/usr/bin/jq`, and Node.js 20 or later. The plugin tries the app’s bundled Node.js first.
+- Tested on an Intel Mac running macOS 15.4.1. Apple silicon hasn’t been verified yet. Windows, Linux, web, and mobile clients are unsupported.
+- This is an independent plugin. Codex updates may affect the styling or the position of the ring.
+
+## Privacy and local helper
+
+- **Local helper.** The first time Codex loads the plugin tools, the plugin installs a helper and adds a macOS login item. The helper watches for Codex launches and applies styles over a local anonymous debugging pipe. It leaves the app bundle intact and opens no network debugging port.
+- **Text and settings.** The typing effect counts changes in text length in the current page. It doesn’t save or upload what you type. Appearance settings stay in `~/Library/Application Support/ComposerGlowCSS/`. When you follow `main`, the plugin may contact GitHub for updates at startup and on normal quit.
+- **Pause or uninstall.** Choose **隐藏** to hide the borders immediately. Ask the plugin to **“Pause automatic loading”** to disable it from the next launch and keep your settings. Uninstalling from Plugins removes the helper, login item, and saved settings. The marketplace stays available.
+
+## Updates
+
+Open the ring menu and click **检查版本** (Check version), then **立即更新** (Update now). Compatible visual changes can load without a restart. If you see **收起后更新**, close the panel and reopen it to check the version. For **下次启动生效**, save your work, quit with **⌘Q**, and reopen Codex. **Uninstalling erases your settings.**
+
+<details>
+<summary>Automatic updates and older versions</summary>
+
+- When you follow `main`, quitting Codex normally triggers a background check and download. The next launch picks up downloaded updates. Closing a window or force-quitting skips the exit check. Pinned versions, local sources, and paused installations skip automatic checks.
+- Version 1.4.7 and later support **立即更新**. You can update from 1.5.2 or 1.5.3 to 1.5.4 without restarting. Older releases may prompt you to reopen Codex to update the launcher or helper.
+- On 1.4.6 or earlier, ask Codex to verify that `glow-local` follows this repository’s `main` branch, refresh the marketplace, and update `composer-glow@glow-local` in place.
+
+</details>
+
+## Changelog
+
+| Version | Highlights |
+| --- | --- |
+| [v1.5.4](https://github.com/ZhuoRuiBang/codex-plugins/tree/v1.5.4) | Balanced the spacing around Check version and removed an extra gap in narrow windows. |
+| [v1.5.3](https://github.com/ZhuoRuiBang/codex-plugins/tree/v1.5.3) | Fixed skipped startup and exit animations. All six strokes now start together once the window appears. |
+| [v1.5.2](https://github.com/ZhuoRuiBang/codex-plugins/tree/v1.5.2) | Added Star Jump, four thread-loading effects, and automatic recovery on slow launches. |
+
+More documentation in Chinese · [User guide](使用说明.md) · [Developer guide](开发说明.md) · [Release process](RELEASE.md)

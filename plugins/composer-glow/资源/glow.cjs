@@ -167,7 +167,7 @@ function observeInstallation(onChange, onRemoved, onUpdate, client, onReload) {
 if (process.argv[2] === '--session' && process.send) {
   runSession(process.argv[3]);
 } else if (!['ChatGPT', 'Codex'].includes(process.argv[2]) || !hasSessionLockFile()) {
-  console.error('请启用「输入框流光」插件后从官方图标打开 Codex。');
+  console.error('请启用「Composer Glow · Codex 流光」插件后从官方图标打开 Codex。');
   process.exitCode = 1;
 } else {
   const locked = process.argv[3] === '--locked';

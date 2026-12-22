@@ -4,6 +4,9 @@
   "version": "1.5.4",
   "description": "为 macOS 版 Codex 添加启动动画、对话加载动效、窗口呼吸光和输入框流光。",
   "keywords": [
+    "Composer Glow",
+    "Codex 流光",
+    "输入框流光",
     "Codex",
     "流光",
     "输入框",
@@ -13,7 +16,7 @@
   "extensions": {
     "com.openai": {
       "interface": {
-        "displayName": "输入框流光",
+        "displayName": "Composer Glow · Codex 流光",
         "shortDescription": "启动粒子、窗口呼吸光和输入框流光共用一组配色",
         "longDescription": "首次加载时会在 Mac 上安装并启动流光辅助程序，添加登录项。从官方图标启动时，窗口可能重开一次。跟随官方稳定版时，流光会在正常退出 Codex 后检查并预下载新版，下次启动时优先加载。点击右上角圆环或在对话里调整配色、输入框粗细和外圈粗细，改动会自动保存。在插件中心卸载后，流光和圆环会消失，同时清理辅助程序、登录项、流光设置和运行记录。",
         "category": "Productivity",
@@ -25,8 +28,8 @@
         "logo": "./assets/glow.svg",
         "composerIcon": "./assets/glow.svg",
         "defaultPrompt": [
-          "查看输入框流光状态和当前配色",
-          "把输入框流光改为海盐色，速度调到每秒 210 像素",
+          "查看流光状态和当前配色",
+          "把流光改为海盐色，速度调到每秒 210 像素",
           "恢复默认的青紫流光"
         ]
       }

@@ -40,11 +40,11 @@ const changes = { readOnlyHint:false, destructiveHint:false, idempotentHint:true
 const tools = [
   {
     name:'glow_status', title:'查看流光状态',
-    description:'查看输入框流光是否已加载、当前配色、发射效果、对话加载效果和自动加载设置。',
+    description:'查看 Composer Glow 是否已加载、当前配色、发射效果、对话加载效果和自动加载设置。',
     inputSchema:schema({}), annotations:{ readOnlyHint:true, openWorldHint:false }
   },
   {
-    name:'set_glow', title:'调整输入框流光',
+    name:'set_glow', title:'调整流光外观',
     description:'保存本机 Codex 窗口外圈、对话加载和输入框的流光外观，保留未指定的选项。预设和自选颜色互斥。',
     inputSchema:{ ...schema(options), minProperties:1 }, annotations:changes
   },
@@ -102,9 +102,9 @@ async function callTool(tool, args, installedCopy) {
       Object.keys(args).some(key => !Object.hasOwn(tool.inputSchema.properties, key))) {
     throw new Error('流光操作参数无效。');
   }
-  if (process.platform !== 'darwin') throw new Error('输入框流光仅支持 macOS 桌面版。');
+  if (process.platform !== 'darwin') throw new Error('Composer Glow 仅支持 macOS 版 Codex。');
   if (!installedCopy && tool.name !== 'glow_status')
-    throw new Error('请从本机已安装的「输入框流光」插件管理流光。');
+    throw new Error('请使用本机已安装的「Composer Glow · Codex 流光」插件。');
   if (tool.name === 'set_glow') {
     const custom = 'preset' in args && !colors.has(args.preset) ? controls.readPalettes() : undefined;
     const next = patchAppearance(args, custom);

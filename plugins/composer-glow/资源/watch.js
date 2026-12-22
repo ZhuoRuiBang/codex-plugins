@@ -235,7 +235,7 @@ const startupWarningDelay = 90;
 let promptTask = null, startup = null, userID;
 const ask = `on run argv
   try
-    display dialog (item 1 of argv) with title "输入框流光" buttons {"知道了"} default button 1 cancel button 1 with icon caution giving up after 180
+    display dialog (item 1 of argv) with title "Composer Glow · Codex 流光" buttons {"知道了"} default button 1 cancel button 1 with icon caution giving up after 180
   on error number -128
     return ""
   end try
@@ -250,12 +250,12 @@ function loadFailure(message, launch) {
   if (launch && (pid !== launch.pid || list[0].isHidden || !info || !info.pipe ||
       !['connected', 'styled'].includes(startupStatus(launch)))) return;
   const help = launch
-    ? '如需立即重试，可向 @输入框流光 发送「重新加载」。'
+    ? '如需立即重试，可向 @Composer Glow 发送「重新加载」。'
     : info && info.pipe
-    ? '请向 @输入框流光 发送「重新加载」。'
+    ? '请向 @Composer Glow 发送「重新加载」。'
     : info && info.plain
       ? '请先保存工作，按 ⌘Q 完全退出 Codex，再从官方图标打开。'
-      : '请向 @输入框流光 发送「查看流光状态」。';
+      : '请向 @Composer Glow 发送「查看流光状态」。';
   const task = $.NSTask.alloc.init;
   task.launchPath = '/usr/bin/osascript';
   task.arguments = ['-e', ask, message + '\n\n' + help];
@@ -279,7 +279,7 @@ function handlePrompt(list) {
     if (task.isRunning) task.terminate;
     return;
   }
-  if (task.terminationStatus !== 0) report('无法显示提示，请向 @输入框流光 发送「查看流光状态」。');
+  if (task.terminationStatus !== 0) report('无法显示提示，请向 @Composer Glow 发送「查看流光状态」。');
 }
 
 // 只读本次重开后的回执。重载可能更换请求编号，监听器不写入或确认任何请求。
@@ -441,7 +441,7 @@ function run(argv) {
   if (!/^[1-9]\d*$/.test(uid)) throw new Error('请用当前 Mac 登录用户运行。');
   if (argv[0] === '--status') return describe(uid);
   userID = uid;
-  if (argv.length !== 1 || argv[0] !== base) throw new Error('请在 Codex 中启用「输入框流光」插件。');
+  if (argv.length !== 1 || argv[0] !== base) throw new Error('请在 Codex 中启用「Composer Glow · Codex 流光」插件。');
   readBinding();
 
   workspace.notificationCenter.addObserverSelectorNameObject(

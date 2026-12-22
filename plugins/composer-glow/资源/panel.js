@@ -18,7 +18,7 @@ module.exports = function mountPanel(panel, appearance, { edit, flush, onRefresh
   }
   const label = (item, name) => item.setAttribute('aria-label', name);
   const bar = div(panel, 'bar');
-  div(bar, 'title', '输入框流光');
+  div(bar, 'title', 'Codex 流光');
   const note = div(bar, 'note');
   note.setAttribute('role', 'status');
   const reset = button(bar, '', '恢复默认', () => { picker.cancel(); edit(appearance.defaults); });
@@ -32,7 +32,7 @@ module.exports = function mountPanel(panel, appearance, { edit, flush, onRefresh
   });
   const dismiss = button(bar, 'icon', '', () => panel.hidePopover());
   svg(svg(dismiss, 'svg', icon), 'path', { ...arc, stroke:'currentColor', d:'M5 5l10 10M15 5L5 15' });
-  label(dismiss, '关闭流光管理');
+  label(dismiss, '关闭 Codex 流光设置');
   const alert = div(panel, 'alert');
   alert.setAttribute('role', 'alert');
   const body = div(panel, 'panel-body');

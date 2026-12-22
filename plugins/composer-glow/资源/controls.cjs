@@ -43,13 +43,13 @@ function recoveryFor(state) {
   if (state.session === 'hidden') return '已写入流光样式，请显示 Codex 窗口后再查看右上角圆环。';
   if (state.session === 'styled') return '已写入流光样式，正在等待右上角圆环显示。请切到对话页查看。';
   if (state.session === 'closed') return '流光连接已结束，请保存工作，按 ⌘Q 完全退出 Codex，再从官方图标打开。';
-  if (state.canReload) return '请向 @输入框流光 发送「重新加载」。';
+  if (state.canReload) return '请向 @Composer Glow 发送「重新加载」。';
   if (!state.installed || !state.enabled || !state.running)
-    return '请向 @输入框流光 发送「恢复自动加载」。';
+    return '请向 @Composer Glow 发送「恢复自动加载」。';
   if (state.windowStatus === '未打开') return '请从官方图标打开 Codex。';
   if (state.windowStatus === '未加载')
     return '请先保存工作，按 ⌘Q 完全退出 Codex，再从官方图标打开。';
-  return '请稍后向 @输入框流光 发送「查看流光状态」。';
+  return '请稍后向 @Composer Glow 发送「查看流光状态」。';
 }
 
 // 固定文件仅传递当前客户端 PID、一次性请求编号和结果。没有连接时不启动或退出客户端。
@@ -88,11 +88,11 @@ async function reloadGlow() {
     await delay(Math.min(200, deadline - Date.now()));
     const reply = readReload();
     if (!reply || reply.ticket !== ticket || reply.pid !== state.clientPID || reply.status === 'closed')
-      throw new ControlError('流光重新加载中断，请向 @输入框流光 发送「查看流光状态」。');
+      throw new ControlError('流光重新加载中断，请向 @Composer Glow 发送「查看流光状态」。');
     if (reply.status === 'mounted') return { message:'流光已重新加载。' };
     if (reply.status === 'hidden') return { message:'已写入流光样式，窗口显示后再确认右上角圆环。' };
   }
-  throw new ControlError('暂未确认右上角圆环可见。请切到新对话页，再向 @输入框流光 发送「查看流光状态」。');
+  throw new ControlError('暂未确认右上角圆环可见。请切到新对话页，再向 @Composer Glow 发送「查看流光状态」。');
 }
 
 function readStatus(output) {

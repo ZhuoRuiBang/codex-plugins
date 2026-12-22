@@ -6,7 +6,7 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 fail() { print -ru2 -- "$1"; exit 1; }
 [[ $EUID == $UID && $UID != 0 ]] || fail '请使用当前 Mac 登录用户，无需 sudo。'
 action=${1:-}
-[[ $action == (plugin-enable|plugin-sync|plugin-pause|plugin-cleanup|disable|status|panel-status) ]] || fail '请在 Codex 插件中心管理「输入框流光」。'
+[[ $action == (plugin-enable|plugin-sync|plugin-pause|plugin-cleanup|disable|status|panel-status) ]] || fail '请在 Codex 插件中心管理「Composer Glow · Codex 流光」。'
 # 首次加载新版工具时同步运行文件。只有用户主动恢复才撤销已有暂停。
 sync_only=0
 if [[ $action == plugin-sync ]]; then
@@ -110,7 +110,7 @@ if [[ $action == (plugin-enable|plugin-pause|disable) ]]; then
   [[ "$plugin_info" == "$plugin_version" ]] || fail '插件已停用、移除或更新，已取消操作。'
 fi
 if [[ "$src" == "$base" ]]; then
-  (( installed )) || fail '当前安装已移除，请在 Codex 插件中心检查「输入框流光」。'
+  (( installed )) || fail '当前安装已移除，请在 Codex 插件中心检查「Composer Glow · Codex 流光」。'
   # 插件卸载清理时会移除辅助程序目录。
   cd -- "$HOME"
 fi

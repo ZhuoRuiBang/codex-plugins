@@ -21,8 +21,9 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
   const trigger = document.createElement('button');
   trigger.type = 'button';
   trigger.className = 'trigger';
-  trigger.setAttribute('aria-label', '流光管理');
-  trigger.title = '流光管理';
+  const displayName = 'Composer Glow · Codex 流光';
+  trigger.setAttribute('aria-label', '打开 ' + displayName + ' 设置');
+  trigger.title = displayName;
   trigger.setAttribute('aria-haspopup', 'dialog');
   trigger.setAttribute('aria-expanded', 'false');
   // 两段青紫圆弧和一颗星，尺寸与标题栏的分享图标相近。
@@ -42,7 +43,7 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
   panel.className = 'panel';
   panel.popover = 'auto';
   panel.setAttribute('role', 'dialog');
-  panel.setAttribute('aria-label', '流光管理');
+  panel.setAttribute('aria-label', displayName + ' 设置');
   shadow.append(trigger, panel);
   trigger.popoverTargetElement = panel;
   let controls, release, preview;
@@ -565,7 +566,7 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
       },
       renderer(mode) {
         const label = mode === 'hybrid' ? '混合绘制' : mode === 'worker' ? '独立线程' : '兼容模式';
-        trigger.title = '流光管理 · 上次发送使用' + label;
+        trigger.title = displayName + ' · 上次发送使用' + label;
       },
       previewMotion() {
         if (preview && document.adoptedStyleSheets.includes(preview)) return draft.mode === 'animated';
