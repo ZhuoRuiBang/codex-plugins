@@ -6,7 +6,7 @@ const { spawn } = require('node:child_process');
 const { homedir, tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { base, inspectInstallation, safeFile } = require('./preferences.cjs');
-const { helperVersion, committedVersion } = require('./release.cjs');
+const { validVersion, helperVersion, syncedVersion, committedVersion } = require('./release.cjs');
 
 const home = homedir();
 const codex = join(home, '.codex');
@@ -22,7 +22,6 @@ function read(file, limit = 16384) {
   return fs.readFileSync(file, { encoding:'utf8', flag:fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW }).trim();
 }
 
-const validVersion = v => typeof v === 'string' && /^\d{1,9}\.\d{1,9}\.\d{1,9}$/.test(v);
 function newer(version, current) {
   if (!validVersion(version) || !validVersion(current)) return false;
   const a = version.split('.').map(Number), b = current.split('.').map(Number);
@@ -53,6 +52,7 @@ function stableMarket() {
 }
 
 class UpdateError extends Error {}
+class PluginInactive extends UpdateError {}
 class CommandTimeout extends Error {}
 
 // 只读探测超时连同自己的 Git 子进程一起结束。写入中的 Codex 命令可以收尾，
@@ -93,6 +93,20 @@ function run(command, args, timeout, write = false, lock) {
       else reject(new Error());
     });
   });
+}
+
+// 插件中心禁用时可能保留缓存。接管前只读本机列表，和更新中的复核共用同一判断。
+async function enabledPlugin(target, timeout) {
+  if (!['ChatGPT', 'Codex'].includes(target)) throw new UpdateError('客户端名称不正确');
+  const cli = '/Applications/' + target + '.app/Contents/Resources/codex-cli/bin/codex';
+  const json = await run(cli, ['plugin', 'list', '--marketplace', 'glow-local', '--json'], timeout);
+  const matches = JSON.parse(json).installed.filter(p => p.pluginId === id);
+  const plugin = matches[0];
+  if (!matches.length || (matches.length === 1 && (plugin.installed === false || plugin.enabled === false)))
+    throw new PluginInactive('插件已停用或移除');
+  if (matches.length !== 1 || plugin.installed !== true || plugin.enabled !== true)
+    throw new UpdateError('无法确认插件启用状态');
+  return plugin;
 }
 
 // 只比较远端指定提交的 Git 对象，不读工作区。目录 ID 覆盖所有子文件和文件模式。
@@ -138,8 +152,8 @@ async function stableRelease({ timeout, probeTimeout = timeout, installed }) {
     const main = /^([0-9a-f]{40})\trefs\/heads\/main$/m.exec(refs)?.[1];
     const versions = [];
     for (const line of refs.split('\n')) {
-      const entry = /^([0-9a-f]{40})\trefs\/heads\/v(\d{1,9}\.\d{1,9}\.\d{1,9})$/.exec(line);
-      if (entry && !/(^|\.)0\d/.test(entry[2])) versions.push({ revision:entry[1], version:entry[2] });
+      const entry = /^([0-9a-f]{40})\trefs\/heads\/v(.+)$/.exec(line);
+      if (entry && validVersion(entry[2])) versions.push({ revision:entry[1], version:entry[2] });
     }
     if (!main || !versions.length) throw new UpdateError('未找到稳定版');
     const exact = versions.find(item => item.revision === main);
@@ -233,30 +247,29 @@ async function prepare(target, mode, expected, lock) {
   const manual = mode === 'manual', prefetch = mode === 'prefetch';
   const cli = '/Applications/' + target + '.app/Contents/Resources/codex-cli/bin/codex';
   const current = helperVersion();
+  // 异常中断可能只换了归属标记。先用已启用的同版本缓存修复，不触发下载或降级。
+  const repair = !!current && !manual && !prefetch && syncedVersion() !== current;
   const start = performance.now();
   let deadline = start + (manual ? 40000 : prefetch ? 8000 : 3000);
-  function request(command, args, write = false) {
+  function remainingTime() {
     const remaining = deadline - performance.now();
     if (remaining < 100) throw new Error();
-    return run(command, args, remaining, write, write ? lock : undefined);
+    return remaining;
   }
   function check() {
     inspectInstallation(true);
     // 新插件的工具也可能正在完成同一版本的同步。此时只允许等待它提交。
     const local = helperVersion();
     if (!validVersion(current) || (local !== expected &&
-        (local !== current || read(join(base, '.ui-ready'), 128) !== current))) {
+        (local !== current || (!repair && syncedVersion() !== current)))) {
       throw new UpdateError('正在同步，请稍后再试');
     }
     if (prefetch && committedVersion() !== current) throw new UpdateError('流光状态已变化');
     return updateSource(manual || prefetch);
   }
   async function installed() {
-    const json = await request(cli, ['plugin', 'list', '--marketplace', 'glow-local', '--json']);
-    const matches = JSON.parse(json).installed.filter(p => p.pluginId === id);
-    const plugin = matches[0];
-    if (matches.length !== 1 || plugin.installed !== true || plugin.enabled !== true ||
-        plugin.marketplaceSource?.sourceType !== 'git' || plugin.marketplaceSource.source !== repo ||
+    const plugin = await enabledPlugin(target, remainingTime());
+    if (plugin.marketplaceSource?.sourceType !== 'git' || plugin.marketplaceSource.source !== repo ||
         plugin.source?.source !== 'local' || plugin.source.path !== source || !validVersion(plugin.version)) {
       throw new UpdateError('请检查插件来源和启用状态');
     }
@@ -267,18 +280,18 @@ async function prepare(target, mode, expected, lock) {
     return { version:plugin.version, revision };
   }
   async function refresh() {
-    await request(cli, ['plugin', 'marketplace', 'upgrade', 'glow-local', '--json'], true);
+    await run(cli, ['plugin', 'marketplace', 'upgrade', 'glow-local', '--json'], remainingTime(), true, lock);
     return installed();
   }
   async function add() {
     // add 会启用插件，只能在刚确认仍启用、来源一致且有更新后调用。
-    await request(cli, ['plugin', 'add', id, '--json'], true);
+    await run(cli, ['plugin', 'add', id, '--json'], remainingTime(), true, lock);
     return installed();
   }
 
   check();
   let plugin = await installed();
-  const startup = mode === 'startup' && plugin.version === current;
+  const startup = !repair && mode === 'startup' && plugin.version === current;
   if (manual || prefetch || startup) {
     if (manual && current !== expected && !newer(expected, current)) throw new UpdateError('请重新检查版本');
     if (prefetch && newer(current, plugin.version)) return;
@@ -308,7 +321,7 @@ async function prepare(target, mode, expected, lock) {
     if (prefetch) return;
   }
   const { version } = plugin;
-  if (!manual && !newer(version, current)) return;
+  if (!manual && !newer(version, current) && !(repair && version === current)) return;
   const dir = join(cache, version);
   const installer = join(dir, '资源/resident.zsh');
   if (manifest(dir) !== version || !safeFile(installer) || fs.realpathSync(installer) !== installer) {
@@ -318,7 +331,7 @@ async function prepare(target, mode, expected, lock) {
   const revision = check();
   if (manual && revision !== plugin.revision) throw new UpdateError('市场版本有变化，请重新检查');
   // 只执行 Codex 确认已安装的副本。沿用安装锁、文件预检、暂停标记和回滚。
-  if (helperVersion() !== version) {
+  if (syncedVersion() !== version) {
     try { await run('/bin/zsh', ['-f', installer, 'plugin-sync'], manual ? 17000 : 10000, true); }
     catch (error) { if (!manual) throw error; }
   }
@@ -335,6 +348,8 @@ async function prepare(target, mode, expected, lock) {
 
 if (require.main === module) {
   const mode = process.argv[3] === '--cached' ? 'cached' : 'startup';
-  update(process.argv[2], mode).catch(() => { process.exitCode = 1; });
+  const operation = process.argv[3] === '--check-enabled'
+    ? enabledPlugin(process.argv[2], 2000) : update(process.argv[2], mode);
+  operation.catch(error => { process.exitCode = error instanceof PluginInactive ? 77 : 1; });
 }
 module.exports = { latestStable, newer, updateBlocker, installStable, prefetchOnExit };

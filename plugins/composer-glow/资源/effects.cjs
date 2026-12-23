@@ -33,8 +33,8 @@ function loadInterface(version) {
   const panelCss = ['palettes.css', 'curve.css'].map(readAsset).join('\n');
   const component = name => '((module) => {\n' + readAsset(name) + '\nreturn module.exports;\n})({})';
   const factory = [
-    '((previous, startIntro) => {', ...core.map(readAsset),
-    'return ' + component('toolbar.js') + '(GlowAppearance, ' + JSON.stringify(readAsset('toolbar.css')) + ', previous, startIntro);',
+    '((previous, startIntro, paused) => {', ...core.map(readAsset),
+    'return ' + component('toolbar.js') + '(GlowAppearance, ' + JSON.stringify(readAsset('toolbar.css')) + ', previous, startIntro, paused);',
     '})'
   ].join('\n');
   // 只有首次挂载传入启动动画。热更新和后续窗口无需重复解析粒子绘制代码。

@@ -107,6 +107,7 @@ input[type=range]{width:100%;accent-color:var(--accent);height:22px}
     & .aurora > g {animation:sample-orbit .7s ease-in-out}
     & .rain > g {animation:sample-rain .45s ease-out}
   }
+  :host([data-cg-paused]) .effect-options svg :is(g,path),
   :host-context([data-reduced-motion=true]) .effect-options svg :is(g,path) {animation:none!important}
 }
 @keyframes sample-gather {

@@ -1,22 +1,44 @@
 'use strict';
 
 // 只在新增节点中找原生等待标记，打开旧窗口时补查一次。无需读取消息内容。
-function watchGlowLoading(appearance) {
+function watchGlowLoading({ defaults, flow, skipExisting = false } = {}) {
   const selector = '[data-thread-opening-pending]';
   const transcript = '[data-thread-user-message-navigation-content]';
-  const hidden = ':is([inert], [hidden], [aria-hidden="true"], [data-codex-inactive-chat-pane], [data-app-shell-active-page="false"])';
+  const runningTurn = '[data-talvt-turn-state="in_progress"]';
+  const placeholder = '[data-thread-opening-composer]';
+  const rowSelector = '[data-app-action-sidebar-thread-row][data-app-action-sidebar-thread-kind="local"]';
+  const activeRow = rowSelector + '[data-app-action-sidebar-thread-active="true"]';
+  const working = '[data-sidebar-indicator="working"], [data-sidebar-indicator="workingWithSideChatError"]';
+  const composerId = '[data-codex-composer-root][data-composer-placement="thread"] > [data-above-composer-conversation-id]';
+  const taskNodes = flow && [runningTurn, placeholder, composerId, flow.taskSurface].join(', ');
+  const rowAttributes = ['data-sidebar-indicator', 'data-app-action-sidebar-thread-active',
+    'data-app-action-sidebar-thread-id', 'data-app-action-sidebar-thread-host-id', 'data-sidebar-archive-thread-id',
+    'data-app-shell-active-page', 'data-codex-inactive-chat-pane'];
+  // 排队和引导与发送共用主色按钮，不能单凭颜色认定空闲。空稿时发送按钮可能被禁用。
+  const idleButtons = 'button:is([data-composer-voice-start], [data-cg-send], ' +
+    '[aria-label="发送"], [aria-label="發送"], [aria-label="傳送"], [aria-label="Send" i], ' +
+    '[aria-label="发送消息"], [aria-label="傳送訊息"], [aria-label="Send message" i], ' +
+    '[aria-label="继续"], [aria-label="繼續"], [aria-label="Resume" i], ' +
+    '[data-composer-trailing-controls] button[type="submit"]:not([aria-label])):not([aria-busy="true"])';
+  const controls = flow && flow.taskButtons + ', ' + idleButtons;
+  const visibility = { visibilityProperty:true, opacityProperty:true };
+  const ancestorVisibility = ['inert', 'hidden', 'aria-hidden'];
+  const inactive = '[hidden], [aria-hidden="true"], [data-codex-inactive-chat-pane], [data-app-shell-active-page="false"]';
+  const hidden = ':is([inert], ' + inactive + ')';
   const visibleTranscript = transcript + ':not(' + hidden + ', ' + hidden + ' *)';
   const active = new Map();
   const finishing = new Map();
   const motion = matchMedia('screen and (prefers-reduced-motion: no-preference) and (forced-colors: none) and (update: fast)');
   // 本地预览有默认值，正式窗口等首次设置到达后再决定是否观察文档。
-  let settings = appearance?.defaults ?? { mode:'off' };
+  let settings = defaults ?? { mode:'off' };
   function canAnimate() {
     return settings.mode === 'animated' && motion.matches && !document.hidden &&
       document.documentElement?.dataset.reducedMotion !== 'true';
   }
-  function minimum() {
-    return settings.loadingMinSeconds && canAnimate() ? settings.loadingMinSeconds * 1000 : 0;
+  function minimum(view) {
+    const duration = settings.loadingMinSeconds && canAnimate() ? settings.loadingMinSeconds * 1000 : 0;
+    // 首次确认空闲已超过最短时长时，仍可提示原生等待，正文就绪后不再补时。
+    return view?.idleAfter >= duration ? 0 : duration;
   }
   function add(parent, name, cls) {
     const item = document.createElement(name);
@@ -25,6 +47,11 @@ function watchGlowLoading(appearance) {
     return item;
   }
   function clear(view) {
+    view.tasks?.disconnect();
+    view.tasks = view.blocker = null;
+    clearLayer(view);
+  }
+  function clearLayer(view) {
     clearTimeout(view.timer);
     view.timer = null;
     view.shownAt = null;
@@ -33,8 +60,182 @@ function watchGlowLoading(appearance) {
     view.enter?.cancel();
     view.events?.abort();
     view.layer?.remove();
+    // 可复用的图案不保留上一轮的父图层和过渡。
+    view.art?.remove();
+    view.art = view.waitForContent = view.exit = view.enter = null;
     view.events = null;
     view.layer = null;
+  }
+  function routeId() {
+    const route = document.querySelector('meta[name="desktop-frame-revision"]')
+      ? new URLSearchParams(location.hash.slice(1)).get('initialRoute') : location.pathname;
+    return /^\/local\/([^/?#]+)/.exec(route)?.[1];
+  }
+  // 侧栏在切换前已有任务状态。只保留本次操作的行标识和运行标记，不读取标题或正文。
+  let selection;
+  function rememberRow(event) {
+    selection = null;
+    const row = event.target.closest?.(rowSelector);
+    if (!row || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey ||
+        (event.type === 'keydown' ? !['Enter', ' '].includes(event.key) : event.button !== 0)) return;
+    if (row.matches(activeRow) || row.closest('[data-sidebar-thread-drag-overlay]') ||
+        event.target.closest('button')?.parentElement?.closest(rowSelector)) return;
+    selection = { id:row.dataset.sidebarArchiveThreadId, key:row.dataset.appActionSidebarThreadId,
+      hostId:row.dataset.appActionSidebarThreadHostId, running:row.matches(working),
+      previous:routeId() ?? document.querySelector(activeRow)?.dataset.sidebarArchiveThreadId, at:performance.now() };
+    // 缓存对话可能直接沿用主栏，既不挂等待标记，也不立即替换输入框。
+    for (const view of active.values()) if (switching(view)) {
+      // 结束旧一轮，不把它的跳过状态沿用到同栏下一枚等待标记。
+      active.delete(view.host);
+      clear(view);
+    }
+    for (const view of finishing.values()) if (switching(view)) finish(view);
+    function switching({ target, host }) {
+      if (!target?.main || host.closest(hidden)) return false;
+      return target.key && selection.key ? target.key !== selection.key : target.id !== selection.id;
+    }
+  }
+  function openingTarget(host) {
+    const panel = host.closest('[data-app-shell-tab-panel-controller]');
+    const tab = panel?.dataset.tabId;
+    if (tab?.startsWith('sidechat:')) return { id:tab.slice('sidechat:'.length) };
+    const main = !panel && !host.closest('[data-floating-chat-surface], [data-artifact-chat-pane]') &&
+      host.closest('[data-app-shell-focus-area="main"], [data-app-shell-main-pane]');
+    if (!main) return {};
+    // 只在新一轮主栏加载开始时取走点击记录，上一轮清理和侧聊天均不能消费。
+    const clicked = selection;
+    selection = null;
+    const id = routeId();
+    // 地址更新可能晚于等待标记。旧地址不能盖掉刚选中的对话。
+    if (clicked && performance.now() - clicked.at < 1500 &&
+        (!id || id === clicked.previous || id === clicked.id)) return { main:true, ...clicked };
+    return { main:true, id };
+  }
+  function sidebarState(target) {
+    const { id, key, hostId } = target;
+    if (!id && !key && !target.main) return;
+    const query = key ? rowSelector + '[data-app-action-sidebar-thread-id="' + CSS.escape(key) + '"]'
+      : id ? rowSelector + '[data-sidebar-archive-thread-id="' + CSS.escape(id) + '"]' : activeRow;
+    let match;
+    for (const row of document.querySelectorAll(query)) {
+      if (row.closest('[data-sidebar-thread-drag-overlay]')) continue;
+      const data = row.dataset;
+      if (hostId && hostId !== data.appActionSidebarThreadHostId) continue;
+      if (id && data.sidebarArchiveThreadId && id !== data.sidebarArchiveThreadId) continue;
+      if (match && (match.dataset.appActionSidebarThreadId !== data.appActionSidebarThreadId ||
+          match.dataset.appActionSidebarThreadHostId !== data.appActionSidebarThreadHostId)) return;
+      if (!match || row.matches(working)) match = row;
+    }
+    if (!match) return target.at != null ? 'idle' : undefined;
+    // 没有目标 ID 时，活动行可能还在切换，首帧前需再次按当前活动行确认。
+    if (id || key) {
+      target.key = match.dataset.appActionSidebarThreadId;
+      target.hostId = match.dataset.appActionSidebarThreadHostId;
+    }
+    return match.matches(working) ? 'running' : 'idle';
+  }
+  // 本栏运行信号优先。普通对话一旦确认，输入框按钮短暂消失不打断本次计时。
+  function taskState(view) {
+    if (!flow) return 'idle'; // 本地预览没有客户端按钮。
+    const { host } = view;
+    const blocker = host.closest(hidden);
+    if (blocker) {
+      // 启动交接可能只解除 #root 的 inert。只观察当前挡住本栏的祖先自身。
+      if (blocker !== host && view.blocker !== blocker) {
+        view.blocker = blocker;
+        view.tasks?.observe(blocker, { attributeFilter:ancestorVisibility });
+      }
+      return 'unknown';
+    }
+    const target = view.target ??= openingTarget(host);
+    if (target.running) return 'running';
+    const opening = !!host.querySelector(placeholder);
+    // 分栏、浮窗和后台页不能借用主页面的活动行。忽略切换时尚未卸载的旧输入框。
+    const nodes = host.querySelectorAll(taskNodes);
+    for (const portal of nodes) {
+      const id = portal.dataset.aboveComposerConversationId;
+      if (!id || portal.closest(inactive) || !portal.parentElement.checkVisibility()) continue;
+      if (target.id && target.id !== id) {
+        // 对话一旦挂上自己的输入框，再回到上一个 ID 就是新切换，旧层应立即撤下。
+        if (!target.confirmed && target.at != null && (opening || id === target.previous))
+          return sidebarState(target);
+        if (view.layer) return 'replaced';
+        view.idleAfter = null;
+        view.target = { id, confirmed:true, main:target.main };
+      } else {
+        target.id = id;
+        target.confirmed = true;
+      }
+      break;
+    }
+    let state = sidebarState(view.target);
+    if (state === 'running') return state;
+    for (const el of nodes) {
+      if (el.closest(inactive)) continue;
+      // 最短显示期间正文由插件设为 visibility:hidden，仍需识别新出现的运行标记。
+      if (el.matches(runningTurn)) {
+        if (el.checkVisibility()) return 'running';
+        continue;
+      }
+      if (!el.matches(flow.taskSurface) || el.closest('[data-composer-placement="home"], [data-turn-key]')) continue;
+      if (el.hasAttribute('data-cg-follow-up') && el.checkVisibility(visibility)) return 'running';
+      // 从按钮本身检查到祖先。窗口外圈保留的后台按钮不能用于本栏的判断。
+      for (const button of el.querySelectorAll(controls)) {
+        if (button.closest(inactive) || !button.checkVisibility(visibility)) continue;
+        if (button.matches(flow.taskButtons)) return 'running';
+        if (!opening) state = 'idle';
+      }
+    }
+    return state;
+  }
+  function skip(view) {
+    if (active.get(view.host) !== view) return finish(view);
+    // 保留等待标记，避免切换样式或客户端替换读屏节点时重播。
+    view.skipped = true;
+    clear(view);
+  }
+  function allow(view) {
+    if (view.skipped) return false;
+    const state = taskState(view);
+    if (state === 'running' || state === 'replaced') {
+      skip(view);
+      return false;
+    }
+    if (state === 'idle') view.idleAfter ??= performance.now() - view.startedAt;
+    return view.idleAfter != null;
+  }
+  function syncTask(view) {
+    if (!allow(view)) return;
+    // 自动模式的 150 毫秒从原生等待开始计；确认空闲时不再重计。
+    if (active.get(view.host) === view && pending(view) && (minimum() || view.timer == null)) render(view);
+  }
+  // 状态变化只影响本栏。输入框挂载、按钮替换、隐藏容器展开均在下一次绘制前复判。
+  function watchTask(view) {
+    function contains(nodes, selector) {
+      for (const node of nodes) {
+        if (node.nodeType === 1 && (node.matches(selector) || node.querySelector(selector))) return true;
+      }
+      return false;
+    }
+    function changed({ target, attributeName, addedNodes, removedNodes }) {
+      if (ancestorVisibility.includes(attributeName) && target.contains(view.host)) return true;
+      if (target.closest('.cg-opening, .cg-charge, .cg-orbit')) return false;
+      if (attributeName === 'data-talvt-turn-state' || attributeName === 'data-thread-opening-composer' ||
+          attributeName === 'data-composer-surface-variant' || attributeName === 'data-composer-appearance' ||
+          attributeName === 'data-above-composer-conversation-id' || attributeName === 'data-cg-follow-up') return true;
+      // 忽略输入文字和装饰节点。按钮或它的容器改变可见性时才重新查询本栏。
+      const selector = target.closest(flow.taskSurface) ? 'button' : taskNodes;
+      if (!attributeName) return contains(addedNodes, selector) || contains(removedNodes, selector);
+      return target.matches(selector) || !!target.querySelector(selector);
+    }
+    view.tasks = new MutationObserver(records => {
+      if (records.some(changed)) syncTask(view);
+    });
+    view.tasks.observe(view.host, { subtree:true, childList:true,
+      attributeFilter:[...flow.taskAttributes, 'data-talvt-turn-state', 'data-thread-opening-composer',
+        'data-composer-placement', 'data-above-composer-conversation-id', 'data-cg-send',
+        'aria-busy', 'type', 'inert', 'style'] });
+    if (view.blocker) view.tasks.observe(view.blocker, { attributeFilter:ancestorVisibility });
   }
   // 分栏初次挂载时尺寸可能尚未确定。比较相邻两帧的中心，避免在临时位置亮起。
   function reveal(view) {
@@ -50,6 +251,7 @@ function watchGlowLoading(appearance) {
           settle(rect);
           return;
         }
+        if (!allow(view)) return;
         layer.setAttribute('data-cg-ready', '');
         if (canAnimate()) view.shownAt = performance.now();
         if (active.get(view.host) === view) maskPending(view);
@@ -81,7 +283,7 @@ function watchGlowLoading(appearance) {
   // 只在第一次选用时生成星尘。相同粒径、颜色的点合成一条圆头路径，之后按分栏复用。
   let dustTemplate;
   function stardust() {
-    if (dustTemplate) return dustTemplate.cloneNode(true);
+    if (dustTemplate) return dustTemplate.parentNode ? dustTemplate.cloneNode(true) : dustTemplate;
     const dust = document.createElement('div');
     dust.className = 'cg-dust';
     let seed = 237;
@@ -113,13 +315,12 @@ function watchGlowLoading(appearance) {
           'stroke-width':sizes[size], opacity:.29 + .15 * size });
       });
     }
-    dustTemplate = dust;
-    return dust.cloneNode(true);
+    return dustTemplate = dust;
   }
   // 每个速度层按色阶合并字符。排版只做一次，不为每个字符创建节点或启动动画。
   let rainTemplate;
   function codeRain() {
-    if (rainTemplate) return rainTemplate.cloneNode(true);
+    if (rainTemplate) return rainTemplate.parentNode ? rainTemplate.cloneNode(true) : rainTemplate;
     const rain = document.createElement('div');
     rain.className = 'cg-rain';
     const curtain = add(rain, 'div', 'cg-rain-curtain');
@@ -163,13 +364,13 @@ function watchGlowLoading(appearance) {
     });
     svg(mark, 'path', { d:'M8 8L25 24 8 40' });
     add(prompt, 'i');
-    rainTemplate = rain;
-    return rain.cloneNode(true);
+    return rainTemplate = rain;
   }
   function watchRain(rain, signal) {
     let visible = false;
     const sync = () => rain.toggleAttribute('data-paused', !visible || document.hidden);
     const viewport = new IntersectionObserver(entries => {
+      if (signal.aborted) return;
       visible = entries.at(-1).isIntersecting;
       sync();
     });
@@ -180,15 +381,16 @@ function watchGlowLoading(appearance) {
   }
   // 正文可能比等待标记的移除早一帧。先在本栏预留布局，交接时再放开正文。
   function maskPending(view) {
-    const hold = !!minimum() && !view.host.closest(hidden);
+    const hold = !!minimum(view) && !view.host.closest(hidden);
     if (hold && view.layer.hasAttribute('data-cg-ready')) view.shownAt ??= performance.now();
     view.layer.toggleAttribute('data-cg-hold', hold);
   }
   function render(view) {
     const effect = settings.loadingEffect;
+    if (view.skipped) return;
     if (settings.mode === 'off') return clear(view);
     if (view.layer && view.effect === effect) return maskPending(view);
-    clear(view);
+    clearLayer(view);
     view.effect = effect;
     const layer = view.layer = document.createElement('div');
     layer.className = 'cg-opening';
@@ -204,11 +406,12 @@ function watchGlowLoading(appearance) {
         add(orbit, 'i');
         add(orbit, 'i');
       } else if (effect === 'rain') {
-        const rain = codeRain();
+        const rain = view.art = codeRain();
         center.append(rain);
         watchRain(rain, view.events.signal);
       } else {
-        center.append(stardust());
+        view.art = stardust();
+        center.append(view.art);
         const star = svg(add(center, 'div', 'cg-spark'), 'svg', { viewBox:'0 0 64 64' });
         svg(star, 'path', { d:'M32 0Q35 29 64 32Q35 35 32 64Q29 35 0 32Q29 29 32 0Z' });
       }
@@ -220,21 +423,26 @@ function watchGlowLoading(appearance) {
   function pending(view) {
     return view.host.isConnected && view.marker.parentElement === view.host && view.marker.matches(selector);
   }
-  function track(marker, host = marker.parentElement) {
+  function track(marker, host = marker.parentElement, skipped = false) {
     if (!host?.matches('.relative.flex-1') || active.has(host) || !host.isConnected) return;
     const previous = finishing.get(host);
     if (previous) finish(previous);
-    const view = { host, marker };
+    const view = { host, marker, skipped, startedAt:performance.now() };
     active.set(host, view);
-    if (minimum()) {
-      render(view);
-      if (!pending(view)) untrack(view);
-      return;
+    if (skipped) return;
+    const ready = allow(view);
+    if (!view.skipped) {
+      if (flow) watchTask(view);
+      if (minimum()) {
+        if (ready) render(view);
+      } else {
+        view.timer = setTimeout(() => {
+          view.timer = null;
+          syncTask(view);
+        }, Math.max(0, 150 - (performance.now() - view.startedAt)));
+      }
     }
-    view.timer = setTimeout(() => {
-      view.timer = null;
-      if (pending(view)) render(view);
-    }, 150);
+    if (!pending(view)) untrack(view);
   }
   function finish(view) {
     if (finishing.get(view.host) !== view) return;
@@ -264,8 +472,12 @@ function watchGlowLoading(appearance) {
     });
   }
   function untrack(view) {
+    // 快速打开时真实输入框可能和正文同批挂载。原生等待已超过设置时长时不再补播。
+    const quick = !view.layer && performance.now() - view.startedAt < minimum();
+    const eligible = view.host.isConnected && (quick || view.layer?.isConnected) && allow(view);
+    if (eligible && quick) render(view);
     active.delete(view.host);
-    if (!view.layer?.isConnected) return clear(view);
+    if (!eligible) return clear(view);
     finishing.set(view.host, view);
     waitOrFade(view);
   }
@@ -274,7 +486,7 @@ function watchGlowLoading(appearance) {
     if (finishing.get(host) !== view || view.exit) return;
     clearTimeout(view.timer);
     if (!layer.isConnected || !canAnimate() || host.closest(hidden)) return finish(view);
-    const duration = minimum();
+    const duration = minimum(view);
     if (duration) {
       // 快速打开时正文可能比动画首帧更早就绪。先隐藏本栏正文，布局始终未就绪则放行。
       const now = performance.now();
@@ -308,13 +520,14 @@ function watchGlowLoading(appearance) {
   }
   function syncActive() {
     // 从后台恢复时，原来的 150 毫秒定时器可能还没触发。
-    for (const view of active.values()) if ((view.layer || minimum()) && pending(view)) render(view);
+    for (const view of active.values()) if (pending(view)) syncTask(view);
   }
   function syncVisibility() {
     syncActive();
     if (!canAnimate()) for (const view of finishing.values()) finish(view);
   }
   const changes = new MutationObserver(records => {
+    let sidebarChanged = false;
     for (const view of finishing.values()) if (!view.layer.isConnected) finish(view);
     for (const view of active.values()) {
       if (pending(view)) continue;
@@ -326,7 +539,8 @@ function watchGlowLoading(appearance) {
     for (const record of records) {
       if (record.type === 'attributes') {
         if (record.attributeName === 'data-reduced-motion') syncVisibility();
-        if (record.target.matches(selector)) track(record.target);
+        else if (record.attributeName !== 'data-thread-opening-pending') sidebarChanged = true;
+        else if (record.target.matches(selector)) track(record.target);
         continue;
       }
       for (const node of record.addedNodes) {
@@ -340,25 +554,46 @@ function watchGlowLoading(appearance) {
         }
         if (node.matches(selector)) track(node);
         // 等待标记在正文之外。内容追加和装饰层挂载时无需搜索它们的子树。
-        else if (node.childElementCount && !node.matches('.cg-opening, ' + transcript) &&
-            !record.target.closest?.(transcript)) node.querySelectorAll(selector).forEach(marker => track(marker));
+        else if ((node.childElementCount || (flow && node.matches(rowSelector))) &&
+            !node.matches('.cg-opening, ' + transcript) && !record.target.closest?.(transcript)) {
+          if (node.childElementCount) node.querySelectorAll(selector).forEach(marker => track(marker));
+          if (flow && !sidebarChanged && (active.size || finishing.size) &&
+              (node.matches(rowSelector) || (node.childElementCount && node.querySelector(rowSelector))))
+            sidebarChanged = true;
+        }
       }
+    }
+    if (sidebarChanged) {
+      syncActive();
+      for (const view of finishing.values()) allow(view);
     }
   });
   function start() {
-    changes.observe(document, { subtree:true, childList:true, attributeFilter:['data-thread-opening-pending'] });
+    if (flow) {
+      window.addEventListener('click', rememberRow, true);
+      window.addEventListener('keydown', rememberRow, true);
+    }
+    const attributeFilter = ['data-thread-opening-pending'];
+    if (flow) attributeFilter.push(...rowAttributes);
+    changes.observe(document, { subtree:true, childList:true, attributeFilter });
     if (document.documentElement) changes.observe(document.documentElement, { attributeFilter:['data-reduced-motion'] });
     document.addEventListener('visibilitychange', syncVisibility);
     motion.addEventListener('change', syncVisibility);
-    document.querySelectorAll(selector).forEach(marker => track(marker));
+    // 内存压力解除后不为已经在等待的对话补播，也不让读屏标记替换触发重播。
+    document.querySelectorAll(selector).forEach(marker => track(marker, marker.parentElement, skipExisting));
+    skipExisting = false;
   }
   function stop() {
+    selection = null;
+    window.removeEventListener('click', rememberRow, true);
+    window.removeEventListener('keydown', rememberRow, true);
     changes.disconnect();
     document.removeEventListener('visibilitychange', syncVisibility);
     motion.removeEventListener('change', syncVisibility);
     for (const view of active.values()) clear(view);
     active.clear();
     for (const view of finishing.values()) finish(view);
+    dustTemplate = rainTemplate = null;
   }
   if (settings.mode !== 'off') start();
   return {

@@ -23,7 +23,7 @@ version_of() {
   } | /usr/bin/jq -ser '
     select(length == 2 and all(.[]; .name == "composer-glow") and .[0].version == .[1].version)
     | .[0].version
-    | select(test("\\A(0|[1-9][0-9]*)([.](0|[1-9][0-9]*)){2}\\z"))
+    | select(test("\\A(0|[1-9][0-9]{0,8})([.](0|[1-9][0-9]{0,8})){2}\\z"))
   '
 }
 
@@ -46,5 +46,7 @@ previous=$(version_of "$main") || fail '无法确认 main 上的版本。'
   ($new | parts) > ($old | parts)
 ' >/dev/null || fail "发布版本必须高于 $previous。"
 
-git push --atomic --no-follow-tags "$target" "${release}:refs/heads/$branch" "${release}:refs/heads/main"
+# 远端检查与推送之间可能有另一人发布。版本分支必须仍不存在，main 必须仍是已核对的祖先。
+git push --atomic --no-follow-tags --force-with-lease="refs/heads/$branch:" --force-with-lease="refs/heads/main:$main" \
+  "$target" "${release}:refs/heads/$branch" "${release}:refs/heads/main"
 print -r -- "已发布 $branch，main 同步至 $release。"

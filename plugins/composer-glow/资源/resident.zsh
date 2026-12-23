@@ -34,7 +34,7 @@ runtime=(watch.js launch.zsh startup.cjs glow.cjs resident.zsh
          effects.cjs intro.js composer-glow.css flow.css flow.js loading.css loading.js charge.css charge.js beam.js trails.js hybrid.js flight.js send.js
          toolbar.js toolbar.css panel.js palettes.js palettes.css curve.js curve.css)
 legacy_files=(启动流光.command)
-managed_files=("${legacy_files[@]}" ready.pid 状态.txt .glow-reload 外观.json 外圈.json 发射.json 对话加载.json 加载时长.json 自定义配色.json .plugin-paused .plugin-owner .ui-ready "${runtime[@]}")
+managed_files=("${legacy_files[@]}" ready.pid 状态.txt .glow-reload .glow-pressure 外观.json 外圈.json 发射.json 对话加载.json 加载时长.json 自定义配色.json .plugin-paused .plugin-owner .ui-ready "${runtime[@]}")
 ready="$base/ready.pid"
 stateFile="$base/状态.txt"
 owned_file() { [[ -f "$1" && ! -L "$1" && -O "$1" ]]; }
@@ -106,6 +106,8 @@ if [[ $action == (plugin-enable|plugin-pause|disable) ]]; then
   [[ "$src" == "$plugin_cache"/<->.<->.<->/资源 && "$src" == "${src:A}" ]] ||
     fail '请从已安装的流光插件管理辅助程序。'
   plugin_version=${src:h:t}
+  version_pattern='^(0|[1-9][0-9]{0,8})([.](0|[1-9][0-9]{0,8})){2}$'
+  [[ "$plugin_version" =~ $version_pattern ]] || fail '插件版本号不正确，已取消操作。'
   plugin_state
   [[ "$plugin_info" == "$plugin_version" ]] || fail '插件已停用、移除或更新，已取消操作。'
 fi
@@ -216,8 +218,22 @@ elif [[ $action == plugin-cleanup ]]; then
   plugin_state
   [[ "$plugin_info" == absent ]] || exit 1
   [[ -f "$HOME/.codex/config.toml" && -r "$HOME/.codex/config.toml" ]] || exit 1
-  if /usr/bin/grep -Fq "$plugin_id" "$HOME/.codex/config.toml"; then exit 1
-  elif (( $? != 1 )); then exit 1; fi
+  # 忽略整行和行尾的 TOML 注释。引号内的井号属于字符串，不能用来截断插件引用。
+  config_ref=$(/usr/bin/awk -v id="$plugin_id" '
+    index($0, id) {
+      quote = ""
+      first = index($0, id)
+      for (i = 1; i < first; i++) {
+        c = substr($0, i, 1)
+        if (quote == "" && c == "#") break
+        if (quote == "\"" && c == "\\") i++
+        else if (quote == c) quote = ""
+        else if (quote == "" && (c == "\"" || c == "\047")) quote = c
+      }
+      if (i >= first) { print "present"; exit }
+    }
+  ' "$HOME/.codex/config.toml") || exit 1
+  [[ -z "$config_ref" ]] || exit 1
   [[ ! -L "$plugin_cache" && ( ! -e "$plugin_cache" || ( -d "$plugin_cache" && -r "$plugin_cache" && -x "$plugin_cache" ) ) ]] || exit 1
   versions=("$plugin_cache"/*/plugin.json(N))
   (( ! ${#versions} )) || exit 1
@@ -331,7 +347,8 @@ targets=("$plist" "$binding")
 if (( ! installed )); then
   print -r -- "$label" > "$stage/new/.owner"
   lock_installation "$stage/new/.owner"
-  targets+=("$base/.owner")
+  # 首次安装也先建立目录归属。中断后重试能认出自己的文件，仍拒绝接管未知目录。
+  targets=("$base/.owner" "${targets[@]}")
 fi
 for file in "${runtime[@]}"; do
   cp "$src/$file" "$stage/new/$file"

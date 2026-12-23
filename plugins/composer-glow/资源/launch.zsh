@@ -7,7 +7,7 @@ mode=${1:-}
 target=${2:-}
 case "$mode" in
   --once) (( $# == 1 )) || fail '启动参数不正确。' ;;
-  --prepare|--reopen|--ready)
+  --prepare|--takeover|--reopen|--ready)
     [[ $# == 2 && ( "$target" == ChatGPT || "$target" == Codex ) ]] || fail '客户端名称不正确。'
     ;;
   *) fail '启动参数不正确。' ;;
@@ -17,7 +17,7 @@ esac
 restore_client() {
   trap - EXIT
   /usr/bin/open -a "/Applications/$target.app" --args --composer-glow-recovery
-  exit 0
+  exit "${1:-0}"
 }
 if [[ "$mode" == --ready ]]; then
   [[ ./.owner -ef /dev/fd/9 ]] || fail '安装已变更，请重新打开 Codex。'
@@ -78,8 +78,13 @@ done
 if [[ "$mode" == --reopen && "$PWD" == "$HOME/Library/Application Support/ComposerGlowCSS" ]]; then
   process_running "${clients[@]}" && fail '已有客户端运行，取消重复打开。'
   watcher=$PPID
-  checked=1
-  "$runtime" ./startup.cjs "$target" >/dev/null 2>&1 || checked=0
+  update_code=0
+  "$runtime" ./startup.cjs "$target" >/dev/null 2>&1 || update_code=$?
+  # 接管前已核对一次。若交接期间明确停用或移除，按普通方式恢复原客户端。
+  if (( update_code == 77 )); then
+    process_running "${clients[@]}" || restore_client 77
+    exit 77
+  fi
   if [[ ! -f ./.owner || -L ./.owner || ! -O ./.owner ]] ||
      ! { exec 9<./.owner && /usr/bin/lockf -s -t 2 9; } ||
      [[ ! ./.owner -ef /dev/fd/9 || -e ./.plugin-paused || ! -x ./launch.zsh || -L ./launch.zsh || ! -O ./launch.zsh ]]; then
@@ -91,7 +96,7 @@ if [[ "$mode" == --reopen && "$PWD" == "$HOME/Library/Application Support/Compos
   if [[ ! -f ./ready.pid || "$(<./ready.pid)" != "$watcher" ]]; then
     exec >/dev/null 2>&1
   fi
-  (( checked )) || print -r -- '未完成启动更新检查，沿用本机版本。'
+  (( update_code == 0 )) || print -r -- '未完成启动更新检查，沿用本机版本。'
   exec /bin/zsh -f ./launch.zsh --ready "$target"
 fi
 
@@ -107,7 +112,7 @@ else
   fail '无法取得会话锁，请检查当前系统是否支持 lockf。'
 fi
 
-if [[ "$mode" == --prepare ]]; then
+if [[ "$mode" == (--prepare|--takeover) ]]; then
   # 共享一次 Node 启动，逐个解析脚本并保留出错文件名，不执行脚本。
   "$runtime" -e '
     const { readFileSync } = require("node:fs");
@@ -119,6 +124,16 @@ if [[ "$mode" == --prepare ]]; then
     }
   ' "${scripts[@]}"
   /bin/zsh -n ./resident.zsh
+  if [[ "$mode" == --takeover ]]; then
+    # 限时只读，不连接远端。只有明确启用时，监听器才可请求原客户端退出。
+    if "$runtime" ./startup.cjs "$target" --check-enabled; then
+      exit 0
+    elif (( $? == 77 )); then
+      exit 77
+    else
+      exit 78
+    fi
+  fi
   exit 0
 fi
 if process_running "${clients[@]}"; then

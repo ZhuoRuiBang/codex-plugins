@@ -142,7 +142,7 @@ function glowSpriteNode({bitmap,anchor}) {
   return node;
 }
 
-function playGlowSprites(nodes,{layers,split},plan,config,layer) {
+function playGlowSprites(nodes,{layers,split},plan,layer) {
   if (!nodes?.length || nodes.length!==layers.length || nodes[0].parentNode) return;
   const clip=document.createElement('div');
   clip.className='cg-flight cg-projectile';
@@ -167,34 +167,40 @@ function playGlowSprites(nodes,{layers,split},plan,config,layer) {
     }
   } catch { stop(); return; }
 
-  // 两端相对位置变化时，重算角度和尾焰长度。原动画继续播放，进度和命中时间不变。
-  function retarget() {
-    const next=glowSpriteFrames(plan,config);
-    for (const [i,track] of tracks.entries()) track.effect.setKeyframes(next.layers[i]);
-  }
-  return {stop,retarget};
+  return {stop};
 }
 
 function createGlowSpriteCache() {
   const cache=new Map(), pending=new Map();
-  let serial=0;
-  // 每种效果至多保留一套，旧配色的回包不能覆盖新素材。门环内侧也跟随明暗主题。
+  let selected,serial=0;
+  // 只常驻当前效果。已起飞的图层仍持有自己的素材，不改动它的画布。
   function preload(worker,palette) {
     if (!worker || !palette || !Element.prototype.animate) return;
     const effect=palette.sendEffect;
     const key=[palette.first,palette.second,palette.beam,palette.center,palette.dark].join('|');
-    const current=cache.get(effect);
-    if (current?.key===key) return current;
-    const entry={key};
-    try { worker.postMessage({art:palette,key}); } catch { return; }
-    cache.set(effect,entry);
+    let entry=cache.get(effect);
+    if (entry?.key!==key) {
+      try { worker.postMessage({art:palette,key}); } catch { return; }
+      entry={key,requested:0};
+      cache.set(effect,entry);
+    }
+    if (effect!==selected) {
+      // 尚在预绘的素材可能有发送正在等它，等回包后再移出缓存。
+      if (cache.get(selected)?.nodes!==undefined) cache.delete(selected);
+      selected=effect;
+    }
     return entry;
   }
   function receive(data) {
     if (data.sprites) {
       const entry=cache.get(data.effect);
       try {
-        if (entry && data.key===entry.key) entry.nodes=data.sprites.length ? data.sprites.map(glowSpriteNode) : null;
+        if (!entry || data.key!==entry.key) return;
+        if (data.effect!==selected) {
+          cache.delete(data.effect);
+          if (!entry.requested) return;
+        }
+        entry.nodes=data.sprites.length ? data.sprites.map(glowSpriteNode) : null;
       } catch { entry.nodes=null; }
       finally { for (const {bitmap} of data.sprites) bitmap.close(); }
     } else pending.get(data.motion)?.(data.frames);
@@ -202,22 +208,28 @@ function createGlowSpriteCache() {
   function prepare(worker,config,plan,begin) {
     const entry=preload(worker,config.palette);
     if (!entry || entry.nodes===null || entry.nodes?.[0]?.parentNode) return begin();
+    entry.requested++;
     const motion=++serial;
     function finish(frames) {
       if (!pending.delete(motion)) return;
+      entry.requested--;
       clearTimeout(timer);
       // 预绘和关键帧由同一个 Worker 按顺序返回，首次切换效果也能用上位图。
       const nodes=entry.nodes;
-      begin(frames && nodes?.length ? layer=>playGlowSprites(nodes,frames,plan,config,layer) : null);
+      begin(frames && nodes?.length ? layer=>playGlowSprites(nodes,frames,plan,layer) : null);
     }
     // 只等待视觉素材，不阻塞消息提交。超时或同款连续发送时由原画布完整绘制。
     const timer=setTimeout(finish,48);
     pending.set(motion,finish);
     try { worker.postMessage({motion,config,plan}); }
     catch { finish(); }
-    return ()=>{ clearTimeout(timer); pending.delete(motion); };
+    return ()=>{
+      clearTimeout(timer);
+      if (pending.delete(motion)) entry.requested--;
+    };
   }
   function clear() {
+    selected=null;
     cache.clear();
     for (const finish of pending.values()) finish();
   }

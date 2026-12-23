@@ -6,13 +6,13 @@ const { join } = require('node:path');
 const readline = require('node:readline');
 const { name, version } = require('./plugin.json');
 const { tools, callTool } = require('./mcp/tools.cjs');
-const { isInstalledPlugin, helperVersion } = require('./资源/release.cjs');
+const { isInstalledPlugin, syncedVersion } = require('./资源/release.cjs');
 const controls = require('./资源/controls.cjs');
 const installedCopy = isInstalledPlugin(version);
 
 let activation;
 async function activate() {
-  if (!installedCopy || helperVersion() === version) return;
+  if (!installedCopy || syncedVersion() === version) return;
   try {
     await controls.syncForPlugin();
   } catch (error) {

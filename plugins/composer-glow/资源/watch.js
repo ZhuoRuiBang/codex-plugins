@@ -34,7 +34,7 @@ function command(path, args) {
   const data = pipe.fileHandleForReading.readDataToEndOfFile;
   task.waitUntilExit;
   const text = ObjC.unwrap($.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding));
-  return { ok: task.terminationStatus === 0, text: (text || '').trim() };
+  return { ok: task.terminationStatus === 0, code:task.terminationStatus, text: (text || '').trim() };
 }
 
 function write(name, value) {
@@ -91,12 +91,13 @@ let styledPID = 0;
 // 只对由插件接管的副本生效。正常运行时只检查本插件的清单，不启动 CLI。
 const files = $.NSFileManager.defaultManager;
 const pluginRoot = home + '/.codex/plugins/cache/glow-local/composer-glow/';
+const versionPattern = /^(?:0|[1-9]\d{0,8})(?:\.(?:0|[1-9]\d{0,8})){2}$/;
 let manifest = '', missingSince = 0, retryAfter = 0, cleanup;
 function readBinding() {
   if (!files.fileExistsAtPath(base + '/.plugin-owner')) return;
   const binding = command('/bin/cat', [base + '/.plugin-owner']);
-  const match = binding.ok && binding.text.match(/^composer-glow@glow-local (\d+\.\d+\.\d+)$/);
-  if (!match) throw new Error('无法识别流光插件。');
+  const match = binding.ok && binding.text.match(/^composer-glow@glow-local (.+)$/);
+  if (!match || !versionPattern.test(match[1])) throw new Error('无法识别流光插件。');
   manifest = pluginRoot + match[1] + '/plugin.json';
 }
 
@@ -116,7 +117,7 @@ function pluginMissing() {
       for (let i = 0; i < entries.count; i++) {
         const version = ObjC.unwrap(entries.objectAtIndex(i));
         const candidate = pluginRoot + version + '/plugin.json';
-        if (/^\d+\.\d+\.\d+$/.test(version) && files.fileExistsAtPath(candidate)) {
+        if (versionPattern.test(version) && files.fileExistsAtPath(candidate)) {
           manifest = candidate;
           missingSince = 0;
           return false;
@@ -225,8 +226,10 @@ function observeClients(seconds) {
   pause(0.5);
 }
 
-function preflight(info) {
-  const result = command(starter, ['--prepare', info.name]);
+function preflight(info, takeover = false) {
+  const result = command(starter, [takeover ? '--takeover' : '--prepare', info.name]);
+  if (takeover && result.code === 77) return '插件已停用或移除，保留当前窗口。';
+  if (takeover && result.code === 78) return '无法确认插件启用状态，保留当前窗口。';
   if (!result.ok) throw new Error('启动条件未通过。' + (result.text || '已有启动器正在运行。'));
 }
 
@@ -388,8 +391,11 @@ function opened(app, uid) {
   retries = retries.filter(t => Date.now() - t < 15000);
   if (retries.length >= 3) return loadFailure('短时间内多次启动，流光已停止自动重试。');
   report(prefix + '已发现新启动，正在确认启动条件。');
-  try { preflight(info); }
-  catch (error) {
+  try {
+    // 只在将要接管普通启动时核对插件启用状态。禁用时保留窗口和安装文件。
+    const skip = preflight(info, !!manifest);
+    if (skip) return report(prefix + skip);
+  } catch (error) {
     report(prefix + error.message);
     return loadFailure('启动检查未通过，当前窗口未加载流光。');
   }
@@ -415,6 +421,7 @@ function opened(app, uid) {
       report(prefix + '已退出，正在为新窗口加载流光。');
       const after = Date.now();
       const result = command(starter, ['--reopen', info.name]);
+      if (result.code === 77) return report(prefix + '插件已停用或移除，已恢复普通启动。');
       const started = result.ok && result.text.match(/^Codex PID ([1-9]\d*) 已启动，正在加载流光。$/m);
       const confirmation = result.ok && result.text.match(/Codex PID (\d+) 已接收流光样式/);
       if (!started && !confirmation) {

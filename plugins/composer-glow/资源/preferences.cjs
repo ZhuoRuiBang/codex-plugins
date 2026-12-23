@@ -2,7 +2,7 @@
 
 const fs = require('node:fs');
 const { homedir } = require('node:os');
-const { join } = require('node:path');
+const { join, basename } = require('node:path');
 const { randomBytes } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { defaults, ranges, validate, validatePalettes, readPreferences, resolveSendEffect, UnsupportedPreferences } = require('./appearance.js');
@@ -77,19 +77,30 @@ function readPalettes() {
 }
 
 function readAppearance() {
-  const settings = readSettingsFile(prefs, '外观设置', 4096, defaults, readPreferences);
-  const frameWidth = readSettingsFile(frameFile, '外圈粗细', 128, defaults.frameWidth, value => {
+  // 发现损坏后仍要检查其余文件。只有全部文件都通过权限、大小和版本检查才允许恢复默认。
+  let damaged;
+  function read(path, label, limit, fallback, parse) {
+    try { return readSettingsFile(path, label, limit, fallback, parse); }
+    catch (error) {
+      if (error.statusCode !== 422) throw error;
+      damaged ??= error;
+      return fallback;
+    }
+  }
+  const settings = read(prefs, '外观设置', 4096, defaults, readPreferences);
+  const frameWidth = read(frameFile, '外圈粗细', 128, defaults.frameWidth, value => {
     // 只兼容旧版允许的两档较粗描边，保存新设置时仍严格校验范围。
     if (value === 2.5 || value === 3) return ranges.frameWidth.max;
     return validate({ ...settings, frameWidth:value }).frameWidth;
   });
   // 兼容已移除的发射效果，用户主动切换之前保留原文件。
-  const sendEffect = readSettingsFile(sendFile, '发射效果', 128, defaults.sendEffect,
+  const sendEffect = read(sendFile, '发射效果', 128, defaults.sendEffect,
     value => validate({ ...settings, sendEffect:resolveSendEffect(value) }).sendEffect);
-  const loadingEffect = readSettingsFile(loadingFile, '对话加载效果', 128, defaults.loadingEffect,
+  const loadingEffect = read(loadingFile, '对话加载效果', 128, defaults.loadingEffect,
     value => validate({ ...settings, loadingEffect:value }).loadingEffect);
-  const loadingMinSeconds = readSettingsFile(loadingTimeFile, '加载时长', 128, defaults.loadingMinSeconds,
+  const loadingMinSeconds = read(loadingTimeFile, '加载时长', 128, defaults.loadingMinSeconds,
     value => validate({ ...settings, loadingMinSeconds:value }).loadingMinSeconds);
+  if (damaged) throw damaged;
   return { ...settings, frameWidth, sendEffect, loadingEffect, loadingMinSeconds };
 }
 
@@ -115,20 +126,64 @@ function withLock(path, operation) {
   }
 }
 
+function checkUnchanged(path, previous) {
+  const current = inspectInstallation(true, path);
+  if (previous?.ino !== current?.ino || previous?.dev !== current?.dev ||
+      previous?.mtimeMs !== current?.mtimeMs || previous?.size !== current?.size)
+    throw new ControlError('流光设置已在其他位置更改，请刷新后重试。');
+}
+
 function writeSettingsFile(path, previous, value) {
   const temp = join(base, '.appearance-' + randomBytes(12).toString('hex'));
   const fd = fs.openSync(temp, 'wx', 0o600);
   try {
     fs.writeFileSync(fd, JSON.stringify(value) + '\n');
-    const current = inspectInstallation(true, path);
-    if (previous?.ino !== current?.ino || previous?.dev !== current?.dev ||
-        previous?.mtimeMs !== current?.mtimeMs) {
-      throw new ControlError('流光设置已在其他位置更改，请刷新后重试。');
-    }
+    checkUnchanged(path, previous);
     fs.renameSync(temp, path);
   } finally {
     fs.closeSync(fd);
     fs.rmSync(temp, { force: true });
+  }
+}
+
+// 多项设置共用安装锁。先写齐新文件和原始字节备份，再逐个替换，失败时按相反顺序撤回。
+function saveFiles(changes) {
+  if (changes.length === 1) return writeSettingsFile(...changes[0]);
+  const stage = fs.mkdtempSync(join(base, '.appearance-'));
+  const written = [];
+  let keep = false;
+  try {
+    const prepared = changes.map(([path, previous, value]) => {
+      checkUnchanged(path, previous);
+      const backup = join(stage, basename(path)), next = backup + '.new';
+      if (previous) {
+        const original = fs.readFileSync(path, { flag:fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW });
+        fs.writeFileSync(backup, original, { flag:'wx', mode:0o600 });
+      }
+      fs.writeFileSync(next, JSON.stringify(value) + '\n', { flag:'wx', mode:0o600 });
+      return { path, previous, backup, next, replacement:safeFile(next) };
+    });
+    for (const item of prepared) {
+      checkUnchanged(item.path, item.previous);
+      fs.renameSync(item.next, item.path);
+      written.push(item);
+    }
+  } catch (error) {
+    for (const { path, previous, replacement, backup } of written.reverse()) {
+      try {
+        // 不能覆盖保存过程中由外部写入的新内容。
+        checkUnchanged(path, replacement);
+        if (previous) fs.renameSync(backup, path);
+        else fs.unlinkSync(path);
+      } catch { keep = true; }
+    }
+    if (keep) throw new ControlError('部分设置未能恢复，请检查流光设置目录中的备份 ' + basename(stage) + '。');
+    throw error;
+  } finally {
+    if (!keep) {
+      try { fs.rmSync(stage, { recursive:true, force:true }); }
+      catch { /* 备份清理失败不能改变保存结果。 */ }
+    }
   }
 }
 
@@ -170,11 +225,13 @@ function saveAppearance(raw, fields = Object.keys(defaults)) {
     for (const key of fields) latest[key] = value[key];
     const result = validate(latest);
     const { frameWidth, sendEffect, loadingEffect, loadingMinSeconds, ...original } = result;
-    if (fields.some(key => Object.hasOwn(original, key))) writeSettingsFile(prefs, previous, original);
-    if (fields.includes('frameWidth')) writeSettingsFile(frameFile, previousFrame, frameWidth);
-    if (fields.includes('sendEffect')) writeSettingsFile(sendFile, previousSend, sendEffect);
-    if (fields.includes('loadingEffect')) writeSettingsFile(loadingFile, previousLoading, loadingEffect);
-    if (fields.includes('loadingMinSeconds')) writeSettingsFile(loadingTimeFile, previousLoadingTime, loadingMinSeconds);
+    const changes = [];
+    if (fields.some(key => Object.hasOwn(original, key))) changes.push([prefs, previous, original]);
+    if (fields.includes('frameWidth')) changes.push([frameFile, previousFrame, frameWidth]);
+    if (fields.includes('sendEffect')) changes.push([sendFile, previousSend, sendEffect]);
+    if (fields.includes('loadingEffect')) changes.push([loadingFile, previousLoading, loadingEffect]);
+    if (fields.includes('loadingMinSeconds')) changes.push([loadingTimeFile, previousLoadingTime, loadingMinSeconds]);
+    saveFiles(changes);
     return result;
   });
 }

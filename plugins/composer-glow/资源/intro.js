@@ -139,7 +139,7 @@ function watchGlowIntro({ first, second, onImpact }) {
     canvas?.remove();
     // 已移交的 DOM 画布不能再改宽高，离屏缓冲随临时线程一起释放。
     if (player) canvas.width = canvas.height = 0;
-    player = canvas = null;
+    player = canvas = shape = null;
   }, { once:true });
 
   function progress(stage, at) {
@@ -148,6 +148,10 @@ function watchGlowIntro({ first, second, onImpact }) {
       case 'started':
         advanced = true;
         clearTimeout(firstFrameTimeout);
+        // 首帧推进后不再回退，页面无需继续保留路径副本和绘制脚本。
+        shape = null;
+        if (url) URL.revokeObjectURL(url);
+        url = null;
         // 首帧已推进，底色交给画布。即使页面随后繁忙，绘制线程也能独立淡出。
         canvas.style.backgroundColor = '';
         break;
@@ -813,19 +817,24 @@ function createGlowIntro(canvas, shape) {
   const logoX = 10.401755, logoY = 10.09092, logoSize = 16.65;
   // A 收笔后定格到 1666ms 再扫光，图标始终使用原生 56px 方框（含留白）。
   const formedAt = 1666;
-  const strokes = createGlowIntroStrokes(shape, formedAt);
+  let strokes = createGlowIntroStrokes(shape, formedAt);
+  const { flightEnd } = strokes;
+  // 正式启动与性能预览的绘制线程都只向前播放。页面上的预览需要随时倒拖。
+  const forwardOnly = typeof document === 'undefined';
   const quick = shape.mode === 'quick';
   const fixedScale = quick ? 56 / 21 : undefined;
   let light, colors, sparks, flare, ink, fill;
-  let grains = [];
-  const origins = [];
+  const grains = [];
+  let grainCount = 0;
   let originSeed = 1527;
 
-  function sprite(color, core) {
+  function sprite(color, core, tile) {
     const r = core ? 32 : 128;
-    const tile = typeof document === 'undefined' ? new OffscreenCanvas(2 * r, 2 * r) :
+    const reuse = !!tile;
+    if (!reuse) tile = typeof document === 'undefined' ? new OffscreenCanvas(2 * r, 2 * r) :
       Object.assign(document.createElement('canvas'), { width:2 * r, height:2 * r });
     const c = tile.getContext('2d');
+    if (reuse) c.clearRect(0, 0, 2 * r, 2 * r);
     const fill = c.createRadialGradient(r, r, 0, r, r, r);
     if (core) {
       fill.addColorStop(0, light ? color : '#ffffff');
@@ -854,8 +863,8 @@ function createGlowIntro(canvas, shape) {
     fill.addColorStop(.44, blend(colors[0], ink, .56));
     fill.addColorStop(.6, blend(colors[1], ink, .48));
     fill.addColorStop(1, colors[1]);
-    sparks = colors.map(c => sprite(c, true));
-    flare = colors.map(c => sprite(c, false));
+    sparks = colors.map((c, i) => sprite(c, true, sparks?.[i]));
+    flare = colors.map((c, i) => sprite(c, false, flare?.[i]));
   }
   function glow(tile, x, y, rx, ry, alpha) {
     if (alpha < .004) return;
@@ -873,8 +882,11 @@ function createGlowIntro(canvas, shape) {
     halfH = h / 2;
     size = diameter;
     const dpr = Math.min(ratio, 2, Math.sqrt(3200000 / (w * h)));
-    canvas.width = Math.max(1, Math.round(w * dpr));
-    canvas.height = Math.max(1, Math.round(h * dpr));
+    const nextW = Math.max(1, Math.round(w * dpr)), nextH = Math.max(1, Math.round(h * dpr));
+    // 横竖屏切换时先缩后放，避免短暂分配新宽度乘旧高度的大缓冲。
+    if (nextH < canvas.height) canvas.height = nextH;
+    if (nextW !== canvas.width) canvas.width = nextW;
+    if (nextH > canvas.height) canvas.height = nextH;
     // 正式版收笔后只有 56px 图标在动。预览 B、C 还要覆盖两侧的柔光。
     // 裁到整像素，避免反复清除时留下半透明接缝。
     const left = Math.max(0, Math.floor((halfW - (quick ? 30 : 3.2 * size)) * canvas.width / w));
@@ -882,20 +894,24 @@ function createGlowIntro(canvas, shape) {
     fullArea = [0, 0, canvas.width, canvas.height];
     centerArea = [left, top, canvas.width - 2 * left, canvas.height - 2 * top];
     wasCentered = false;
-    empty = true;
+    // 正式绘制线程不倒拖，散开粒子等六笔完成再准备。
+    if (!forwardOnly || !quick || !strokes) layoutGrains();
+  }
+  function layoutGrains() {
+    ctx.resetTransform();
     let seed = originSeed;
     function random() {
       seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
       return seed / 4294967296;
     }
     // 轮廓内的起点、方向与窗口无关。放大时从上次种子继续，只补新增的点。
-    const count = Math.round(Math.min(640, Math.max(320, Math.sqrt(w * h) * .72)));
-    for (let attempt = 0; origins.length < count && attempt < count * 20; attempt++) {
+    const count = Math.round(Math.min(640, Math.max(320, Math.sqrt(width * height) * .72)));
+    for (let attempt = 0; grains.length < count && attempt < count * 20; attempt++) {
       const x = random() * 17 - 8.5, y = random() * 17 - 8.5;
       if (!ctx.isPointInPath(logo, x + logoX, y + logoY)) continue;
       const angle = Math.atan2(y, x);
       const theta = angle + (random() - .5) * 1.1;
-      origins.push({
+      grains.push({
         startX:x, startY:y, dirX:Math.cos(theta), dirY:Math.sin(theta),
         spin: (random() - .24) * .44,
         color: random() < .18 ? 2 : (Math.round((angle + .18) * 6 / tau) + 6) % 2,
@@ -906,8 +922,9 @@ function createGlowIntro(canvas, shape) {
     }
     originSeed = seed;
     const scale = fixedScale ?? size / logoSize;
-    grains = origins.slice(0, count);
-    for (const p of grains) {
+    grainCount = Math.min(count, grains.length);
+    for (let i = 0; i < grainCount; i++) {
+      const p = grains[i];
       const reach = Math.min(halfW / Math.abs(p.dirX), halfH / Math.abs(p.dirY));
       p.x = p.startX * scale;
       p.y = p.startY * scale;
@@ -925,7 +942,8 @@ function createGlowIntro(canvas, shape) {
   function scatter(ms, out) {
     const breakUp = smooth(0, 115, out);
     if (!breakUp) return;
-    for (const p of grains) {
+    for (let i = 0; i < grainCount; i++) {
+      const p = grains[i];
       const t = (out - p.release) / p.travel;
       if (t >= 1) {
         // 碎光命中窗口时朝切线方向铺开。
@@ -968,7 +986,7 @@ function createGlowIntro(canvas, shape) {
     const arrival = smooth(formedAt - 128, formedAt, ms);
     const hold = arrival * (1 - smooth(-glowIntroFlash, 65, out));
     if (!hold) return;
-    for (let i = 0; i < grains.length; i += 8) {
+    for (let i = 0; i < grainCount; i += 8) {
       const p = grains[i];
       const angle = p.phase + ms * (.00017 + p.strength * .00028);
       const distance = size * (.46 + hold * (.12 + .88 * (1 - p.strength) + .26 * p.radius));
@@ -981,7 +999,7 @@ function createGlowIntro(canvas, shape) {
 
   const sweepPeriod = 1580;
   function idleUntil(ms) {
-    if (!quick || ms < strokes.flightEnd) return 0;
+    if (!quick || ms < flightEnd) return 0;
     if (ms < formedAt) return formedAt;
     // 扫光的渐变带在 650ms 时已经完全移出 21 单位的图标方框。
     const phase = (ms - formedAt) % sweepPeriod;
@@ -998,7 +1016,7 @@ function createGlowIntro(canvas, shape) {
     ctx.translate(-logoX, -logoY);
     ctx.fillStyle = fill;
     ctx.globalAlpha = fade;
-    if (ms < strokes.flightEnd) {
+    if (ms < flightEnd) {
       strokes.draw({ ctx, ms, logo, logoX, logoY, scale:k, size, halfW, halfH,
         colors, ink, light, glow, sparks, flare });
       ctx.restore();
@@ -1026,7 +1044,12 @@ function createGlowIntro(canvas, shape) {
   function draw(ms, out = -Infinity) {
     if (!width || !height || (empty && out >= glowIntroEnd)) return;
     // 粒子全部进入中央区域的第一帧仍做全幅清理，支持预览跨阶段倒拖。
-    const centered = ms >= strokes.flightEnd && out <= -glowIntroFlash;
+    const centered = ms >= flightEnd && out <= -glowIntroFlash;
+    if (forwardOnly && strokes && ms >= flightEnd) {
+      // 放开飞入粒子和笔迹路径。普通预览保留它们以支持倒拖。
+      strokes = null;
+      if (quick && out < glowIntroEnd) layoutGrains();
+    }
     const area = centered && wasCentered ? centerArea : fullArea;
     wasCentered = centered;
     ctx.resetTransform();
@@ -1062,7 +1085,7 @@ function createGlowIntro(canvas, shape) {
       ctx.fillRect(...area);
     }
   }
-  return { resize, palette, draw, idleUntil, formedAt, flightEnd:strokes.flightEnd };
+  return { resize, palette, draw, idleUntil, formedAt, flightEnd };
 }
 
 // 本机 Codex 的 21 单位 startup-logo-shape，供预览和原生图标已经卸载的首次启动共用。

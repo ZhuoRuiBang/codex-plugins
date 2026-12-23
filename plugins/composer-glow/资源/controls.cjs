@@ -13,7 +13,18 @@ const {
 
 const execute = promisify(execFile);
 const toolbarTimeoutMs = 30_000;
+const pressureMessage = '内存紧张，特效已暂停。内存压力稳定后会自动恢复。';
 let managing = false;
+
+// 查询状态时单独说明外观读取问题，不将内存中的保底配色当作用户已保存的设置。
+function appearanceState() {
+  try { return { settings:readAppearance(), issue:null }; }
+  catch (error) {
+    const canReset = error.statusCode === 422;
+    const message = error.message + (canReset ? '点「恢复默认」可重置全部外观，保留收藏的配色。' : '');
+    return { settings:null, issue:{ message, canReset } };
+  }
+}
 
 function saveAppearance(raw, fields) {
   if (managing) throw new ControlError(busyError);
@@ -38,6 +49,7 @@ function windowStatus(details) {
 }
 
 function recoveryFor(state) {
+  if (state.memoryPaused) return pressureMessage;
   if (state.windowStatus === '已加载') return;
   if (state.windowStatus === '启动中') return '请等 Codex 启动完成后再查看。';
   if (state.session === 'hidden') return '已写入流光样式，请显示 Codex 窗口后再查看右上角圆环。';
@@ -54,6 +66,7 @@ function recoveryFor(state) {
 
 // 固定文件仅传递当前客户端 PID、一次性请求编号和结果。没有连接时不启动或退出客户端。
 const reloadPath = join(base, '.glow-reload');
+const pressurePath = join(base, '.glow-pressure');
 function readReload() {
   const stat = inspectInstallation(true, reloadPath);
   if (!stat || stat.size > 128) return;
@@ -62,12 +75,34 @@ function readReload() {
   if (parts) return { pid:Number(parts[1]), ticket:parts[2], status:parts[3], time:stat.mtimeMs };
 }
 
-function writeReload(pid, ticket, status) {
-  inspectInstallation(true, reloadPath);
+function writeReceipt(path, value) {
+  inspectInstallation(true, path);
   const temp = join(base, '.reload-' + randomUUID());
-  fs.writeFileSync(temp, pid + ' ' + ticket + ' ' + status, { flag:'wx', mode:0o600 });
-  try { fs.renameSync(temp, reloadPath); }
+  fs.writeFileSync(temp, value, { flag:'wx', mode:0o600 });
+  try { fs.renameSync(temp, path); }
   finally { fs.rmSync(temp, { force:true }); }
+}
+
+function writeReload(pid, ticket, status) {
+  writeReceipt(reloadPath, pid + ' ' + ticket + ' ' + status);
+}
+
+// 旧版监听器只认识原有加载回执。暂停标记单独保存，进程和请求编号都匹配时才采信。
+function writePressure(pid, ticket, paused) {
+  const reply = readReload();
+  if (!reply || reply.pid !== pid || reply.ticket !== ticket) return;
+  if (paused) writeReceipt(pressurePath, pid + ' ' + ticket);
+  else if (inspectInstallation(true, pressurePath)) fs.unlinkSync(pressurePath);
+}
+
+function memoryPaused(reply) {
+  if (!reply || reply.status === 'closed') return false;
+  try {
+    const stat = inspectInstallation(true, pressurePath);
+    if (!stat || stat.size > 128) return false;
+    return fs.readFileSync(pressurePath, { encoding:'utf8', flag:fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW })
+      === reply.pid + ' ' + reply.ticket;
+  } catch { return false; }
 }
 
 async function reloadGlow() {
@@ -89,8 +124,11 @@ async function reloadGlow() {
     const reply = readReload();
     if (!reply || reply.ticket !== ticket || reply.pid !== state.clientPID || reply.status === 'closed')
       throw new ControlError('流光重新加载中断，请向 @Composer Glow 发送「查看流光状态」。');
-    if (reply.status === 'mounted') return { message:'流光已重新加载。' };
-    if (reply.status === 'hidden') return { message:'已写入流光样式，窗口显示后再确认右上角圆环。' };
+    if (reply.status === 'mounted' || reply.status === 'hidden') {
+      const paused = memoryPaused(reply);
+      const message = reply.status === 'mounted' ? '流光已重新加载。' : '已写入流光样式，窗口显示后再确认右上角圆环。';
+      return { message:message + (paused ? pressureMessage : ''), memoryPaused:paused };
+    }
   }
   throw new ControlError('暂未确认右上角圆环可见。请切到新对话页，再向 @Composer Glow 发送「查看流光状态」。');
 }
@@ -102,14 +140,17 @@ function readStatus(output) {
     if ([installed, enabled, running].every(value => typeof value === 'boolean')) {
       const details = lines.join('\n').trim();
       const clientPID = Number(details.split('\n').at(-1).match(/^当前 Codex PID (\d+)，.*已使用匿名管道。$/)?.[1]) || 0;
-      let session;
+      let session, paused = false;
       if (installed && clientPID) {
         try {
           const reply = readReload();
-          if (reply?.pid === clientPID) session = reply.status;
+          if (reply?.pid === clientPID) {
+            session = reply.status;
+            paused = memoryPaused(reply);
+          }
         } catch { /* 无法读取回执时仍报告后台状态。 */ }
       }
-      return { installed, enabled, running, managed:managed === true, details, clientPID, session,
+      return { installed, enabled, running, managed:managed === true, details, clientPID, session, memoryPaused:paused,
         canReload:!!session && session !== 'closed',
         windowStatus: session === 'closed' ? '未加载' : session === 'mounted' ? '已加载' : installed ? windowStatus(details) : '未安装' };
     }
@@ -149,4 +190,4 @@ const status = () => runCommand(statusCommand);
 const enableForPlugin = () => runCommand(['resident.zsh', 'plugin-enable']);
 const pauseForPlugin = () => runCommand(['resident.zsh', 'plugin-pause']);
 const syncForPlugin = () => runCommand(['resident.zsh', 'plugin-sync']);
-module.exports = { toolbarTimeoutMs, readReload, writeReload, readAppearance, saveAppearance, readPalettes, changePalette, status, recoveryFor, reloadGlow, enableForPlugin, pauseForPlugin, syncForPlugin };
+module.exports = { toolbarTimeoutMs, readReload, writeReload, writePressure, appearanceState, readAppearance, saveAppearance, readPalettes, changePalette, status, recoveryFor, reloadGlow, enableForPlugin, pauseForPlugin, syncForPlugin };

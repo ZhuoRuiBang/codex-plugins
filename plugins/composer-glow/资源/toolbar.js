@@ -1,7 +1,7 @@
 'use strict';
 
 // 在应用主文档的独立环境里运行。按钮、浮层和动效随会话一并清理。
-module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
+module.exports = function mountToolbar(appearance, css, replacing, startIntro, paused = false) {
   if (window !== window.top || !location.href.startsWith('app://-/')) return null;
   // 管道会话重连时，同一隔离环境里可能还留着已经失联的按钮和监听器。
   // 热更新由 replace 在新控件初始化成功后交接，不能提前移除。
@@ -22,8 +22,13 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
   trigger.type = 'button';
   trigger.className = 'trigger';
   const displayName = 'Composer Glow · Codex 流光';
+  const pressureNote = '内存紧张，特效已暂停';
   trigger.setAttribute('aria-label', '打开 ' + displayName + ' 设置');
-  trigger.title = displayName;
+  function showPressure() {
+    host.toggleAttribute('data-cg-paused', paused);
+    trigger.title = paused ? displayName + ' · ' + pressureNote : displayName;
+  }
+  showPressure();
   trigger.setAttribute('aria-haspopup', 'dialog');
   trigger.setAttribute('aria-expanded', 'false');
   // 两段青紫圆弧和一颗星，尺寸与标题栏的分享图标相近。
@@ -46,7 +51,7 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
   panel.setAttribute('aria-label', displayName + ' 设置');
   shadow.append(trigger, panel);
   trigger.popoverTargetElement = panel;
-  let controls, release, preview;
+  let controls, release, preview, settingsIssue;
   function onRefresh() {
     controls.alert.textContent = '';
     refreshQueued = true;
@@ -78,6 +83,7 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
     // 速度和加载效果由各自的绘制模块接收，不需要替换文档样式表。
     const restyle = appearance.styleDiffers(draft, next);
     draft = next;
+    if (!flow) return;
     if (restyle && (local || (preview && document.adoptedStyleSheets.includes(preview)))) showDraft();
     else {
       flow.setSpeed(draft.speed);
@@ -111,14 +117,15 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
   function clearPreview() {
     if (preview && document.adoptedStyleSheets.includes(preview)) {
       document.adoptedStyleSheets = document.adoptedStyleSheets.filter(sheet => sheet !== preview);
-      if (!stopped) sending.refresh();
+      if (!stopped) sending?.refresh();
     }
-    if (!stopped) {
+    if (!stopped && flow) {
       flow.setSpeed(saved.speed);
       loading.update(saved);
     }
   }
   function showDraft() {
+    if (!flow) return;
     flow.setSpeed(draft.speed);
     preview ??= new CSSStyleSheet();
     const value = pair ? { ...draft, ...pair } : draft;
@@ -154,7 +161,7 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
   // 复用现有消息通道。等浮层和一次性动效空闲，不等任务结束，也不要求清空草稿。
   function canUpgrade() {
     return !stopped && !isOpen() && !pending && !saveTimer && !paletteRequest &&
-      !edited.size && !differs(saved) && !sending.busy;
+      !edited.size && !differs(saved) && !sending?.busy;
   }
   function offerUpgrade() {
     if (!upgradeRequested || !deliver || !canUpgrade()) return;
@@ -176,7 +183,7 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
       upgradeRequested = true;
       return null;
     }
-    const replacement = create(host);
+    const replacement = create(host, undefined, paused);
     if (!['next','setSpeed','requestUpgrade','replace','dispose'].every(key => typeof replacement?.[key] === 'function')) {
       replacement?.dispose?.();
       return null;
@@ -187,22 +194,25 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
   function render(message = '') {
     if (!controls) return;
     const { renderInputs, reset, refresh, note } = controls;
-    renderInputs(draft, busy);
+    renderInputs(draft, busy || !!settingsIssue);
     controls.setEffectColors(pair || draft);
-    reset.disabled = busy || !!paletteRequest || !differs(appearance.defaults);
+    reset.disabled = busy || !!paletteRequest || (settingsIssue
+      ? !settingsIssue.canReset || pending?.kind === 'save' : !differs(appearance.defaults));
     refresh.disabled = busy || refreshQueued || pending?.kind === 'status';
     clearTimeout(noteTimer);
     if (pending?.kind === 'save' || paletteRequest || differs(saved)) message = '保存中…';
     else if (pending?.kind === 'status') message = '检查中…';
-    if (note.textContent !== message) note.textContent = message;
+    const status = message || (paused ? pressureNote : '');
+    if (note.textContent !== status) note.textContent = status;
     if (message && !pending && !saveTimer) {
-      noteTimer = setTimeout(() => { note.textContent = ''; }, 2400);
+      noteTimer = setTimeout(() => { note.textContent = paused ? pressureNote : ''; }, 2400);
     }
   }
   function edit(change, continuous = false, confirmed = false) {
     if (stopped || busy || (!isOpen() && !confirmed)) return;
     const value = appearance.validate({ ...draft, ...change });
-    if (!differs(value)) return;
+    // 读取损坏时窗口可能已在用默认外观，仍需把用户确认的完整默认值写回磁盘。
+    if (!differs(value) && !(settingsIssue?.canReset && change === appearance.defaults)) return;
     const fields = Object.keys(change);
     for (const key of fields) edited.add(key);
     controls.alert.textContent = '';
@@ -224,7 +234,8 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
     if (!pending && !saveTimer && deliver) {
       const fields = [...edited];
       edited.clear();
-      if (differs(saved)) return submit({ kind:'save', settings:draft, fields });
+      if (differs(saved) || (settingsIssue?.canReset && fields.length === Object.keys(appearance.defaults).length))
+        return submit({ kind:'save', settings:draft, fields });
       if (!pair) clearPreview();
       if (paletteRequest) return submit({ kind:'palette', action:paletteRequest.action });
       if (refreshQueued) {
@@ -269,7 +280,7 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
         flightUntil = reply.flightUntil || 0;
         syncAppearance(reply.settings);
         // 初始化与收到第一次回复之间，其他窗口也可能切换模式。
-        sending.refresh();
+        sending?.refresh();
         // 连接端明确开始接收操作后才挂载，避免初始化中途卸载留下孤立的按钮。
         window.addEventListener('resize', schedule);
         window.addEventListener('focus', schedule);
@@ -298,6 +309,10 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
       if (release && (reply?.release || mountPanel)) controls?.updateRelease(release, upgradeRequested);
       if (reply?.palettes) controls.picker.setList(reply.palettes);
       if (reply?.paletteError) controls.picker.showError(reply.paletteError);
+      if (controls && reply?.settingsIssue !== undefined) {
+        settingsIssue = reply.settingsIssue;
+        controls.showSettingsIssue(settingsIssue);
+      }
       let message = '';
       if (last?.kind === 'palette') {
         if (reply?.result) {
@@ -317,13 +332,14 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
           for (const key of last.fields) edited.add(key);
         } else {
           setDraft(saved);
-          controls.alert.textContent = '未能保存，已恢复上次设置。请重新调整。';
+          const error = reply?.error || '未能保存，请刷新后重试。';
+          controls.alert.textContent = settingsIssue?.message.startsWith(error) ? '' : error;
           refreshQueued = false;
         }
       } else if (last?.kind === 'checkVersion' || last?.kind === 'installVersion') {
         if (reply?.error) versionResult(last.token, { error:reply.error });
       } else if (last?.kind === 'status') {
-        if (reply?.status === '运行正常') message = reply.status;
+        if (reply?.status === '运行正常') message = paused || settingsIssue ? '' : reply.status;
         else controls.alert.textContent = reply?.status || '刷新失败，请重试。';
       } else if (reply?.settings) {
         saved = appearance.validate(reply.settings);
@@ -490,7 +506,7 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
     const header = target?.closest('[data-app-shell-titlebar]') || target?.closest(headerSelector);
     const bar = header || target?.parentElement || find(headerSelector);
     // 主窗口只挂一圈。标题栏换页或暂时收起时保留它，避免随对话重建。
-    if (!flow.frame.isConnected && document.body && (bar || document.querySelector('[data-app-shell-frame]')))
+    if (flow && !flow.frame.isConnected && document.body && (bar || document.querySelector('[data-app-shell-frame]')))
       document.body.append(flow.frame);
     monitor(bar);
     let row = group || main;
@@ -529,10 +545,7 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
     if (stopped) return;
     stopped = true;
     if (globalThis[owner]?.dispose === dispose) delete globalThis[owner];
-    intro?.abort();
-    loading.dispose();
-    sending.dispose();
-    flow.dispose();
+    stopEffects();
     observer.disconnect();
     resize.disconnect();
     clearTimeout(retry);
@@ -550,45 +563,72 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
     if (isOpen()) panel.hidePopover();
     host.remove();
   }
-  // 其他组件初始化成功后，再接管文档上的动效事件。
-  const flow = watchGlowFlow(appearance, offerUpgrade);
-  let sending, loading;
-  try {
-    sending = watchGlowSend(appearance, flow, document, {
-      idle:offerUpgrade,
-      beginProbe(start) {
-        if (!flightSamples || Date.now() >= flightUntil) return;
-        flightSamples--;
-        return { start, stats:{}, report(stats) {
-          flightReports.push(stats);
-          flushFlightReport();
-        } };
-      },
-      renderer(mode) {
-        const label = mode === 'hybrid' ? '混合绘制' : mode === 'worker' ? '独立线程' : '兼容模式';
-        trigger.title = displayName + ' · 上次发送使用' + label;
-      },
-      previewMotion() {
-        if (preview && document.adoptedStyleSheets.includes(preview)) return draft.mode === 'animated';
-      }
-    });
-    loading = watchGlowLoading();
-  } catch (error) {
+  const feedback = {
+    idle:offerUpgrade,
+    beginProbe(start) {
+      if (!flightSamples || Date.now() >= flightUntil) return;
+      flightSamples--;
+      return { start, stats:{}, report(stats) {
+        flightReports.push(stats);
+        flushFlightReport();
+      } };
+    },
+    renderer(mode) {
+      const label = mode === 'hybrid' ? '混合绘制' : mode === 'worker' ? '独立线程' : '兼容模式';
+      trigger.title = displayName + ' · 上次发送使用' + label;
+    },
+    previewMotion() {
+      if (preview && document.adoptedStyleSheets.includes(preview)) return draft.mode === 'animated';
+    }
+  };
+  let flow, sending, loading, intro;
+  function stopEffects() {
+    intro?.abort();
+    loading?.dispose();
     sending?.dispose();
-    flow.dispose();
-    throw error;
+    flow?.dispose();
+    intro = loading = sending = flow = null;
   }
-  let intro;
+  function startEffects(resuming) {
+    try {
+      flow = watchGlowFlow(appearance, offerUpgrade);
+      sending = watchGlowSend(appearance, flow, document, feedback);
+      loading = watchGlowLoading({ flow, skipExisting:resuming });
+      if (resuming) {
+        if (pair || differs(saved) || pending?.kind === 'save') showDraft();
+        else setDraft(draft);
+        schedule();
+      }
+    } catch (error) {
+      stopEffects();
+      throw error;
+    }
+  }
+  // 暂停期间仍可保存设置。恢复只接管接下来的输入和加载，不重播开场。
+  function setMemoryPressure(value) {
+    if (stopped || paused === value) return;
+    if (value) {
+      stopEffects();
+      clearPreview();
+      preview = null;
+    } else {
+      startEffects(true);
+    }
+    paused = value;
+    showPressure();
+    if (isOpen()) render();
+  }
+  if (!paused) startEffects(false);
   // 启动页的结构可能随客户端版本变化。动效不可用时保留原图标和输入框功能。
   try {
-    intro = startIntro?.({ ...appearance.defaults, onImpact:at => flow.showIntroBreath(undefined, at) });
+    if (flow) intro = startIntro?.({ ...appearance.defaults, onImpact:at => flow?.showIntroBreath(undefined, at) });
   } catch {}
   function refreshMotion() {
     intro?.abort();
-    flow.stopIntroBreath();
-    sending.refresh();
+    flow?.stopIntroBreath();
+    sending?.refresh();
   }
-  const controller = { next, setSpeed, syncAppearance, refreshMotion, requestUpgrade, versionResult, replace, dispose };
+  const controller = { next, setSpeed, syncAppearance, refreshMotion, setMemoryPressure, requestUpgrade, versionResult, replace, dispose };
   globalThis[owner] = controller;
   return controller;
 };

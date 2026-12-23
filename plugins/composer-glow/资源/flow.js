@@ -21,6 +21,9 @@ function watchGlowFlow(appearance, onIdle) {
   const followUp = followUpSelector + available;
   const stopButton = stopSelector + available;
   const taskSurface = '[data-composer-surface-variant]:not([data-composer-appearance="discussion"])';
+  const taskAttributes = ['aria-label', 'aria-hidden', 'class', 'hidden', 'data-composer-trailing-controls',
+    'data-composer-surface-variant', 'data-app-shell-active-page', 'data-codex-inactive-chat-pane',
+    'data-composer-appearance', 'data-composer-voice-start', 'data-cg-follow-up'];
   // 当前输入框只认可见按钮，窗口外圈的全局扫描保留后台分栏的任务按钮。
   function taskButton(surface) {
     return surface.querySelector(followUp) || surface.querySelector(stopButton);
@@ -314,6 +317,8 @@ function watchGlowFlow(appearance, onIdle) {
     });
     const visibility = new IntersectionObserver(entries => {
       if (!passes.has(entry) || entries.at(-1).isIntersecting) return;
+      // 命中前可能滚回气泡。由飞行跟踪在到达时决定是否保留绕边。
+      if (performance.now() < impactTime) return;
       // 宿主可能替换整个气泡，也可能只重写内容。复用原光层和进度，真正滚出视口才收尾。
       const sample = getBubble(performance.now());
       // 飞行中临时气泡可能先卸载、下一帧才换成正式气泡。由飞行跟踪负责限时重接或取消。
@@ -323,6 +328,7 @@ function watchGlowFlow(appearance, onIdle) {
       attach(next);
     });
     function schedule(hit) {
+      impactTime = hit;
       for (const track of tracks) track.startTime = hit;
       border?.schedule(hit);
     }
@@ -416,6 +422,7 @@ function watchGlowFlow(appearance, onIdle) {
     });
   }
   function hasVisibleLoop() {
+    if (!loops.size) return false;
     for (const [el, loop] of loops) if (loop.visible && el.isConnected) return true;
     return false;
   }
@@ -433,7 +440,15 @@ function watchGlowFlow(appearance, onIdle) {
         record.attributeName === 'data-composer-voice-start') return record.target.localName === 'button';
     return true;
   }
+  // 输入框自身的观察器收不到整个分栏被移除的通知。复用任务观察器，
+  // 每批只查已绑定容器的连接状态，重排后仍在文档内的输入框保持原绑定。
+  let composer, onDetach;
+  function watchComposer(surface, detach) {
+    composer = surface;
+    onDetach = detach;
+  }
   const taskObserver = new MutationObserver(records => {
+    if (composer && !composer.isConnected) onDetach();
     // 可见的输入框流光已经能确认任务在运行。隐藏、取消或移除时再检查其他分栏。
     if (!frameSync && !hasVisibleLoop() && records.some(affectsTask)) scheduleFrameSync();
   });
@@ -477,7 +492,7 @@ function watchGlowFlow(appearance, onIdle) {
     const start = borderStarts.get(loop.surface);
     if (start?.loop === loop) start.loop = null;
     loops.delete(el);
-    syncFrame();
+    if (!events.signal.aborted) syncFrame();
     observer.unobserve(el);
     viewport.unobserve(el);
     for (let i = 1; i < loop.tracks.length; i++) loop.tracks[i].cancel();
@@ -508,17 +523,14 @@ function watchGlowFlow(appearance, onIdle) {
   }
   document.addEventListener('animationstart', start, true);
   document.addEventListener('visibilitychange', visibility, { signal:events.signal });
-  taskObserver.observe(document, { childList:true, subtree:true, attributes:true,
-    attributeFilter:['aria-label', 'aria-hidden', 'class', 'hidden', 'data-composer-trailing-controls',
-      'data-composer-surface-variant',
-      'data-app-shell-active-page', 'data-codex-inactive-chat-pane', 'data-composer-appearance', 'data-composer-voice-start',
-      'data-cg-follow-up'] });
+  taskObserver.observe(document, { childList:true, subtree:true, attributeFilter:taskAttributes });
   for (const animation of document.getAnimations()) track(animation);
   syncFrame();
   return {
     frame,
     get passing() { return passes.size > 0; },
-    pass, stopPasses, prepareBorder, beginTask, showIntroBreath, stopIntroBreath,
+    pass, stopPasses, prepareBorder, beginTask, showIntroBreath, stopIntroBreath, watchComposer,
+    taskSurface, taskAttributes, taskButtons:followUp + ', ' + stopButton,
     taskButton, isFollowUp:button => button.matches(followUp),
     // 慢放只改变播放时间，切换时保留光点所在的位置和曲线当前的周期。
     setFactor(value = 1) {
@@ -556,6 +568,7 @@ function watchGlowFlow(appearance, onIdle) {
       stopPasses();
       frame.remove();
       taskObserver.disconnect();
+      watchComposer(null);
       document.removeEventListener('animationstart', start, true);
       document.removeEventListener('animationiteration', repeat, true);
       for (const el of loops.keys()) untrack(el);

@@ -8,11 +8,12 @@ const { join } = require('node:path');
 
 const runtime = join(homedir(), 'Library/Application Support/ComposerGlowCSS');
 const binding = join(runtime, '.plugin-owner');
+const validVersion = value => typeof value === 'string' && /^(?:0|[1-9]\d{0,8})(?:\.(?:0|[1-9]\d{0,8})){2}$/.test(value);
 
 // 只允许默认配置目录中对应版本的插件管理本机设置和辅助程序。
 function isInstalledPlugin(version) {
   const codexHome = join(homedir(), '.codex');
-  return process.platform === 'darwin' &&
+  return process.platform === 'darwin' && validVersion(version) &&
     (!process.env.CODEX_HOME || process.env.CODEX_HOME === codexHome) &&
     __dirname === join(codexHome, 'plugins/cache/glow-local/composer-glow', version, '资源');
 }
@@ -21,8 +22,22 @@ function helperVersion() {
   try {
     const file = fs.lstatSync(binding);
     if (!file.isFile() || file.uid !== process.getuid() || file.size > 128 || (file.mode & 0o022)) return null;
-    const match = /^composer-glow@glow-local (\d+\.\d+\.\d+)$/.exec(fs.readFileSync(binding, 'utf8').trim());
-    return match?.[1] ?? null;
+    const content = fs.readFileSync(binding, { encoding:'utf8', flag:fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW });
+    const match = /^composer-glow@glow-local (.+)$/.exec(content.trim());
+    return validVersion(match?.[1]) ? match[1] : null;
+  } catch {
+    return null;
+  }
+}
+
+// 安装器先替换归属标记，最后才提交界面。暂停只影响是否启用，不影响文件是否已同步。
+function syncedVersion() {
+  try {
+    const path = join(runtime, '.ui-ready');
+    const stat = fs.lstatSync(path);
+    if (!stat.isFile() || stat.uid !== process.getuid() || stat.size > 128 || (stat.mode & 0o022)) return null;
+    const version = fs.readFileSync(path, { encoding:'utf8', flag:fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW }).trim();
+    return version === helperVersion() ? version : null;
   } catch {
     return null;
   }
@@ -48,7 +63,7 @@ function initialVersion() {
 
 // 以每个窗口已挂载的版本为准。只在新监听器已就绪且未暂停时提示重启。
 function sessionRelease(current, running) {
-  const version = helperVersion();
+  const version = syncedVersion();
   const ready = version && current && version !== current &&
     !fs.existsSync(join(runtime, '.plugin-paused')) && (running ?? watcherAlive());
   return { current, ready: ready ? version : null };
@@ -57,11 +72,8 @@ function sessionRelease(current, running) {
 // 源码预览不跟随常驻更新。安装器成功提交的版本须与当前辅助程序一致。
 function committedVersion() {
   if (__dirname !== runtime || fs.existsSync(join(runtime, '.plugin-paused'))) return null;
-  const file = join(runtime, '.ui-ready');
-  const info = fs.lstatSync(file, { throwIfNoEntry: false });
-  if (!info?.isFile() || info.uid !== process.getuid() || info.size > 128 || (info.mode & 0o022)) return null;
-  const version = fs.readFileSync(file, { encoding:'utf8', flag:fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW }).trim();
-  return version === helperVersion() && watcherAlive() ? version : null;
+  const version = syncedVersion();
+  return version && watcherAlive() ? version : null;
 }
 
-module.exports = { isInstalledPlugin, helperVersion, initialVersion, sessionRelease, committedVersion };
+module.exports = { validVersion, isInstalledPlugin, helperVersion, syncedVersion, initialVersion, sessionRelease, committedVersion };

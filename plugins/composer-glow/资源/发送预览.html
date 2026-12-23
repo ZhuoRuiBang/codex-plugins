@@ -22,6 +22,15 @@
   header [role=group] { padding:3px; gap:0; border-radius:12px; background:#1c1f20; font-variant-numeric:tabular-nums }
   .track { height:clamp(194px,100svh - 340px,310px); display:grid; align-content:center; justify-items:end;
     padding-bottom:clamp(48px,11svh,76px); box-sizing:border-box }
+  .scroll-hint { display:none }
+  /* 滚动时复现桌面窗口底栏，按钮下方只保留输入框内边距和窗口间隙。 */
+  main:has(.track.scrolling) { display:flex; flex-direction:column; align-self:end; padding-bottom:4px }
+  main:has(.track.scrolling) header { order:-2 }
+  main:has(.track.scrolling) footer { order:-1; margin:10px 0 }
+  .track.scrolling { overflow-y:auto; overscroll-behavior:contain; overflow-anchor:none; padding-bottom:0;
+    height:max(200px,100svh - 320px); grid-template-rows:100% max-content 100%; row-gap:46%; align-content:start;
+    scrollbar-width:thin; scrollbar-color:#617770 transparent }
+  .track.scrolling .scroll-hint { display:block; place-self:center; margin:0 16px; text-align:center; color:#a5afad }
   .bubble { margin:0; padding:7px 15px; background:#292c2d; border-radius:18px; font-size:15px; line-height:1.4; overflow-wrap:anywhere;
     max-width:min(72%,440px); max-height:min(5.6em,22svh); overflow:auto; scrollbar-width:thin; white-space:pre-wrap }
   .composer { position:relative; background:#242627; padding:16px; border-radius:23px }
@@ -67,9 +76,11 @@
     </div>
     <span class="quiet">系统已限制动效</span>
   </header>
-  <div class="track">
+  <section class="track" id="conversation" aria-label="对话示例">
+    <p class="scroll-hint">气泡在下方。直接发送，或向下滚动查看气泡。</p>
     <p class="bubble" data-user-message-bubble role="status">试试不同长度的消息。</p>
-  </div>
+    <p class="scroll-hint">气泡在上方。向上滚动回到气泡。</p>
+  </section>
   <div class="composer" data-composer-surface-variant="default" data-composer-overflow="auto">
     <textarea rows="2" data-composer-input aria-label="预览文字" placeholder="输入文字，按回车预览发送" spellcheck="false" autocomplete="off">好</textarea>
     <div class="actions">
@@ -86,6 +97,7 @@
   <footer>
     <label><input type="checkbox" id="hold">持续流光</label>
     <label><input type="checkbox" id="reverse">逆时针</label>
+    <label><input type="checkbox" id="scroll" aria-controls="conversation">滚动对话</label>
     <small><span id="renderer"></span>仅在本页播放，不会发送到对话</small>
   </footer>
 </main>
@@ -101,14 +113,16 @@
 (() => {
   const root = document.querySelector('main'), get = selector => root.querySelector(selector);
   const editor = get('textarea'), button = get('#send'), bubble = get('.bubble'), hold = get('#hold');
+  const track = get('.track'), scroll = get('#scroll');
   const rates = root.querySelectorAll('.rates button');
   const style = root.style;
   const mint = { ...GlowAppearance.defaults, first:'#76de58', second:'#1ed4bb', speed:450, width:2 };
-  const requested = GlowAppearance.resolveSendEffect(location.hash.slice(1));
+  const down = location.hash === '#down';
+  const requested = down ? 'beam' : GlowAppearance.resolveSendEffect(location.hash.slice(1));
   const preset = GlowAppearance.sendEffects.find(([,id]) => requested === id);
   if (preset) mint.sendEffect = preset[1];
   const example = '今晚有星星，抬头看看。';
-  if (location.hash === '#portal') editor.value = example;
+  if (down || location.hash === '#portal') editor.value = example;
   for (const [key,value] of Object.entries(GlowAppearance.variables(mint))) style.setProperty(key,value);
   const effects = get('.effects');
   for (const [name,value] of GlowAppearance.sendEffects) {
@@ -129,8 +143,10 @@
   let playing = false, turn = 0, demo = false;
   const sending = watchGlowSend(GlowAppearance, flow, root, {
     idle:end, worker:true,
-    renderer(mode) {
-      get('#renderer').textContent = mode === 'hybrid' ? '混合绘制 · ' : mode === 'worker' ? '独立线程 · ' : '兼容模式 · ';
+    renderer(mode, side) {
+      const direction = side > 0 ? '向下发射 · ' : side < 0 ? '向上发射 · ' : '';
+      const label = mode === 'hybrid' ? '混合绘制' : mode === 'worker' ? '独立线程' : '兼容模式';
+      get('#renderer').textContent = direction + label + ' · ';
     }
   });
   function render() {
@@ -139,6 +155,7 @@
     button.ariaLabel = running ? (draft ? '引导' : '停止') : '发送';
     button.disabled = !running && !draft;
     for (const rate of rates) rate.disabled = playing;
+    scroll.disabled = playing;
     sending.refresh();
   }
   function end() {
@@ -165,6 +182,14 @@
   };
   editor.oninput = () => { demo = false; render(); };
   hold.onchange = render;
+  scroll.onchange = () => {
+    track.scrollTop = 0;
+    track.classList.toggle('scrolling', scroll.checked);
+    if (scroll.checked) {
+      track.tabIndex = 0;
+      if (!editor.value) fill(example);
+    } else track.removeAttribute('tabindex');
+  };
   editor.onkeydown = event => {
     if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || event.shiftKey || event.repeat) return;
     event.preventDefault();
@@ -185,11 +210,18 @@
     sending.setFactor(i+1);
   });
   render();
+  if (down || location.hash === '#scroll') scroll.click();
   // 直达链接仅在本地演示一次。预览结束保留例句，方便切换慢放重播。
-  if (location.hash === '#portal' && !document.hidden &&
+  if ((down || location.hash === '#portal') && !document.hidden &&
       matchMedia('(prefers-reduced-motion:no-preference) and (forced-colors:none) and (update:fast)').matches) {
-    demo = true;
-    button.click();
+    if (down) rates[1].click();
+    const play = () => {
+      if (playing || turn || editor.value !== example || document.hidden) return;
+      demo = true;
+      button.click();
+    };
+    if (down) setTimeout(play, 650);
+    else play();
   }
 })();
 </script>

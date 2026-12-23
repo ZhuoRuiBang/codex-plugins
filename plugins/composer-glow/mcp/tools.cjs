@@ -2,7 +2,7 @@
 
 const { defaults, palettes, ranges, modes, sendEffects, loadingEffects, validate } = require('../资源/appearance.js');
 const controls = require('../资源/controls.cjs');
-const { helperVersion } = require('../资源/release.cjs');
+const { syncedVersion } = require('../资源/release.cjs');
 const { version } = require('../plugin.json');
 
 function rangeSchema({ min, max, step }, description) {
@@ -32,7 +32,7 @@ const options = {
     description:'发送消息时的发射效果。energy 为能量弹（默认），beam 为经典光束，portal 为星空跃。仅在流光模式下播放。' },
   loadingEffect: { type:'string', enum:loadingEffects.map(([, value]) => value),
     description:'打开对话时的加载效果。stardust 为星尘聚合，shimmer 为消息显影，aurora 为极光星轨（默认），rain 为代码雨。静态模式下显示静止图案，隐藏模式下关闭。' },
-  loadingMinSeconds: rangeSchema(ranges.loadingMinSeconds, '对话加载动画的最短显示时间，单位秒。0 为自动（默认），加载超过 150 毫秒才显示动画，加载完成后不额外等待。可设为 0.5 至 3 秒，每档 0.5 秒。实际加载更久时，等到对话就绪再显示正文。静态、隐藏、减少动态效果或 Codex 没有发出加载信号时不额外等待。'),
+  loadingMinSeconds: rangeSchema(ranges.loadingMinSeconds, '对话加载动画的最短显示时间，单位秒。0 为自动（默认），加载超过 150 毫秒才显示动画，加载完成后不额外等待。可设为 0.5 至 3 秒，每档 0.5 秒。实际加载更久时，等到对话就绪再显示正文。运行中的任务跳过加载动画和最短等待。静态、隐藏、减少动态效果或 Codex 没有发出加载信号时不额外等待。'),
   mode: { type:'string', enum:modes.map(([, value]) => value), description:'animated 启用输入、删除和发送动效。首批启动粒子触边后，空闲窗口的外圈呼吸一次，共 1.8 秒。空闲时外圈保留静态渐变边框和淡淡的内侧光晕。任务中描边和光晕同步呼吸、输入框流光，所有任务完成或停止后两圈恢复静止。static 保留静态彩边。两种模式在任务中都给输入框加淡底色。off 隐藏彩边和底色。静态、隐藏和系统「减少动态效果」都会停用流光动效。' },
   reset: { type:'boolean', enum:[true], description:'单独使用，恢复全部默认外观。' }
 };
@@ -41,7 +41,7 @@ const changes = { readOnlyHint:false, destructiveHint:false, idempotentHint:true
 const tools = [
   {
     name:'glow_status', title:'查看流光状态',
-    description:'查看 Composer Glow 的加载状态、自动加载设置、当前配色、发射效果，以及对话加载动画和最短显示时间。',
+    description:'查看 Composer Glow 的加载状态、是否因内存压力暂停特效、自动加载设置、当前配色、发射效果，以及对话加载动画和最短显示时间。',
     inputSchema:schema({}), annotations:{ readOnlyHint:true, openWorldHint:false }
   },
   {
@@ -119,19 +119,21 @@ async function callTool(tool, args, installedCopy) {
   const state = await controls.status();
   if (tool.name === 'glow_status') {
     const custom = state.installed ? readCustom() : [];
+    const { settings, issue } = state.installed ? controls.appearanceState() : {};
+    const warning = (issue?.message || '') + (!custom ? '无法读取自定义配色，请在浮层中检查。' : '');
     return {
-      pluginVersion:version, helperVersion:state.managed ? helperVersion() : null,
+      pluginVersion:version, helperVersion:state.managed ? syncedVersion() : null,
       installed:state.installed, autoLoad:state.enabled, running:state.running,
-      windowStatus:state.windowStatus, canReload:state.canReload,
+      windowStatus:state.windowStatus, canReload:state.canReload, memoryPaused:state.memoryPaused,
       recovery:controls.recoveryFor(state),
-      appearance:state.installed ? describe(controls.readAppearance(), custom) : null,
+      appearance:settings ? describe(settings, custom) : null,
       presets:[...colors.keys()], customPresets:custom?.map(item => item.name) ?? [],
-      ...(!custom && { warning:'无法读取自定义配色，请在浮层中检查。' })
+      ...(issue && { canResetAppearance:issue.canReset }), ...(warning && { warning })
     };
   }
   if (tool.name !== 'enable_glow' || ('update' in args && typeof args.update !== 'boolean'))
     throw new Error('不支持的流光操作。');
-  if (state.managed && state.running && helperVersion() === version && !args.update)
+  if (state.managed && state.running && syncedVersion() === version && !args.update)
     return enabledResult(state);
   if (args.update) await controls.syncForPlugin();
   else await controls.enableForPlugin();
@@ -143,9 +145,10 @@ async function callTool(tool, args, installedCopy) {
 }
 
 function enabledResult(state) {
-  const message = state.windowStatus === '已加载' ? '流光已加载，自动加载已开启。'
+  const message = state.memoryPaused ? '自动加载已开启。' + controls.recoveryFor(state)
+    : state.windowStatus === '已加载' ? '流光已加载，自动加载已开启。'
     : '自动加载已开启。' + (state.windowStatus === '未加载' ? '流光尚未加载。' : '') + controls.recoveryFor(state);
-  return { running:true, windowStatus:state.windowStatus, message };
+  return { running:true, windowStatus:state.windowStatus, memoryPaused:state.memoryPaused, message };
 }
 
 module.exports = { tools, callTool };

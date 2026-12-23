@@ -35,6 +35,21 @@ module.exports = function mountPanel(panel, appearance, { edit, flush, onRefresh
   label(dismiss, '关闭 Codex 流光设置');
   const alert = div(panel, 'alert');
   alert.setAttribute('role', 'alert');
+  // 读取错误独立于一次性提示，检查版本或刷新状态时仍保留恢复说明。
+  let settingsAlert;
+  function showSettingsIssue(issue) {
+    if (!issue) {
+      settingsAlert?.remove();
+      settingsAlert = null;
+      return;
+    }
+    if (!settingsAlert) {
+      settingsAlert = div(panel, 'alert');
+      settingsAlert.setAttribute('role', 'alert');
+      alert.before(settingsAlert);
+    }
+    settingsAlert.textContent = issue.message;
+  }
   const body = div(panel, 'panel-body');
   const inputs = [];
   const pressed = (b, on) => b.setAttribute('aria-pressed', String(on));
@@ -131,7 +146,7 @@ module.exports = function mountPanel(panel, appearance, { edit, flush, onRefresh
     slider.type = 'range';
     label(slider, duration ? '对话加载动画最短显示时间' : title);
     if (duration) {
-      row.title = '滑到最左侧跟随 Codex。设置的是最短显示时间，加载更久时会等到对话就绪。';
+      row.title = '滑到最左侧跟随 Codex。加载更久时会等到对话就绪。运行中的任务跳过动画和最短等待。';
       slider.setAttribute('aria-description', row.title);
     }
     Object.assign(slider, appearance.ranges[field]);
@@ -205,5 +220,5 @@ module.exports = function mountPanel(panel, appearance, { edit, flush, onRefresh
   function renderInputs(draft, busy) {
     for (const update of inputs) update(draft, busy);
   }
-  return { note, alert, reset, refresh, picker, renderInputs, setEffectColors, updateRelease, showVersion, clearResult };
+  return { note, alert, reset, refresh, picker, renderInputs, setEffectColors, showSettingsIssue, updateRelease, showVersion, clearResult };
 };
