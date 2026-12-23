@@ -1,6 +1,6 @@
 {
   "name": "composer-glow",
-  "version": "1.5.5",
+  "version": "1.5.6",
   "description": "为 macOS 版 Codex 添加启动动画、对话加载动效、窗口呼吸光和输入框流光。",
   "keywords": [
     "Composer Glow",

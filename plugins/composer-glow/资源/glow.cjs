@@ -504,11 +504,15 @@ function runSession(name) {
   let checking;
   async function checkVersion(sid, state, objectId, token) {
     state.offer = null;
-    checking ??= latestStable().catch(() => null).finally(() => { checking = null; });
-    const version = await checking;
+    checking ??= latestStable().finally(() => { checking = null; });
+    let version;
+    try { version = await checking; }
+    catch (error) {
+      return versionResult(sid, state, objectId, token, { error:error.message || '检查失败，请重试' });
+    }
     if (removed || closed || sessions.get(sid) !== state || state.controller !== objectId) return;
     const current = state.ui.version;
-    const info = version && { version, message: version === current ? '已是最新版' : '稳定版 v' + version };
+    const info = { version, message: version === current ? '已是最新版' : '稳定版 v' + version };
     if (newer(version, current)) {
       const blocker = updateBlocker();
       const ready = !blocker && committedVersion();

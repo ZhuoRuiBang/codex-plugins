@@ -237,7 +237,7 @@ module.exports = function mountToolbar(appearance, css, replacing, startIntro) {
         const token = ++checkToken;
         // 安装需要刷新市场并等待辅助程序就绪。只为这次操作设置超时，不轮询。
         checkTimer = setTimeout(() => versionResult(token, action.version
-          ? { error:'更新超时，请重新检查' } : null), action.version ? 75000 : 7000);
+          ? { error:'更新超时，请重新检查' } : { error:'检查超时，请重试' }), action.version ? 75000 : 11000);
         return submit({ ...action, token });
       }
     }

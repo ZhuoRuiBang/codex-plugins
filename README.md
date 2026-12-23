@@ -128,7 +128,7 @@ codex plugin add composer-glow@glow-local
 <summary>自动更新与旧版升级</summary>
 
 - 跟随 `main` 时，正常退出 Codex 会触发后台检查和预下载，下次启动优先加载。只关闭窗口或强制退出不会触发退出检查。固定版本、本地目录和暂停自动加载时跳过自动检查。
-- v1.4.7 及以上支持「立即更新」。在旧版窗口内升级到 v1.5.5 后，需要重开一次 Codex 才能加载新版辅助程序。若启动时已显示 v1.5.5，无需再重开。
+- v1.4.7 及以上支持「立即更新」。在旧版窗口内升级到 v1.5.6 后，需要重开一次 Codex 才能加载新版辅助程序。若启动时已显示 v1.5.6，无需再重开。
 - v1.4.6 及更早版本可[手动检查更新](使用说明.md#手动检查更新)。若窗口版本未变，请[核对同步状态](使用说明.md#确认更新是否生效)。
 
 </details>
@@ -137,6 +137,7 @@ codex plugin add composer-glow@glow-local
 
 | 版本 | 主要变化 |
 | --- | --- |
+| [v1.5.6](https://github.com/ZhuoRuiBang/codex-plugins/tree/v1.5.6) | 单独更新 README 或演示图后，仍能正确识别稳定版。检查超时、连接失败和版本不一致时分别提示原因。 |
 | [v1.5.5](https://github.com/ZhuoRuiBang/codex-plugins/tree/v1.5.5) | 「输入框流光」更名为「Composer Glow · Codex 流光」，保留原有设置。中英文首页分别演示启动、发射、对话加载和客制化。 |
 | [v1.5.4](https://github.com/ZhuoRuiBang/codex-plugins/tree/v1.5.4) | 「检查版本」上下各留 8 px，修复窄窗口下的额外留白。 |
 | [v1.5.3](https://github.com/ZhuoRuiBang/codex-plugins/tree/v1.5.3) | 窗口显示后再开始六笔齐绘，修复进场或碎光退场被跳过的问题。 |

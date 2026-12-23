@@ -3,7 +3,7 @@
 // 退出预下载、启动检查、已下载版本同步和浮层手动更新共享校验。
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
-const { homedir } = require('node:os');
+const { homedir, tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { base, inspectInstallation, safeFile } = require('./preferences.cjs');
 const { helperVersion, committedVersion } = require('./release.cjs');
@@ -52,6 +52,9 @@ function stableMarket() {
   return meta.revision;
 }
 
+class UpdateError extends Error {}
+class CommandTimeout extends Error {}
+
 // 只读探测超时连同自己的 Git 子进程一起结束。写入中的 Codex 命令可以收尾，
 // 一旦超时，本次启动不再接着执行下一步，也不强制中断安装器的回滚。
 function run(command, args, timeout, write = false, lock) {
@@ -60,6 +63,13 @@ function run(command, args, timeout, write = false, lock) {
       ...process.env, PATH:'/usr/bin:/bin:/usr/sbin:/sbin', CODEX_HOME:codex,
       GIT_TERMINAL_PROMPT:'0', GIT_ASKPASS:'/usr/bin/false', GIT_HTTP_LOW_SPEED_LIMIT:'1', GIT_HTTP_LOW_SPEED_TIME:'5'
     };
+    if (command === '/usr/bin/git') {
+      // 忽略启动进程继承的仓库位置。即使市场是部分克隆，读对象也不能触发隐式下载。
+      for (const key of ['GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
+        'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_SHALLOW_FILE', 'GIT_QUARANTINE_PATH', 'GIT_NAMESPACE']) delete env[key];
+      if (args.includes('rev-parse')) env.GIT_ALLOW_PROTOCOL = '';
+      args = ['--no-replace-objects', '-c', 'core.hooksPath=/dev/null', ...args];
+    }
     const stdio = ['ignore', write ? 'ignore' : 'pipe', 'ignore'];
     // 市场写入即使超时也允许自行收尾。写入进程退出前，下一轮不能重复下载。
     if (lock !== undefined) stdio.push(lock);
@@ -71,7 +81,7 @@ function run(command, args, timeout, write = false, lock) {
       }
       child.stdout?.destroy();
       child.unref();
-      reject(new Error());
+      reject(new CommandTimeout());
     }, timeout);
     child.stdout?.setEncoding('utf8').on('data', chunk => {
       if (output.length < 256 * 1024) output += chunk;
@@ -85,27 +95,74 @@ function run(command, args, timeout, write = false, lock) {
   });
 }
 
-// publish.zsh 同时发布 main 和版本分支。一次只读请求即可定位稳定版，
-// 不用下载仓库，也不会把独立的预览分支或未同步的市场缓存当成最新版本。
-async function stableRelease(timeout) {
-  const refs = await run('/usr/bin/git', [
-    'ls-remote', '--exit-code', '--refs', repo, 'refs/heads/main', 'refs/heads/v*'
-  ], timeout);
-  const main = /^([0-9a-f]{40})\s+refs\/heads\/main$/m.exec(refs)?.[1];
-  const versions = [];
-  for (const line of refs.split('\n')) {
-    const entry = /^([0-9a-f]{40})\s+refs\/heads\/v(\d{1,9}\.\d{1,9}\.\d{1,9})$/.exec(line);
-    if (entry && entry[1] === main) versions.push(entry[2]);
+// 只比较远端指定提交的 Git 对象，不读工作区。目录 ID 覆盖所有子文件和文件模式。
+async function samePlugin(git, main, release) {
+  async function compare(dir) {
+    const ids = (await git(['--git-dir', dir, 'rev-parse',
+      ...[main, release].flatMap(sha => [sha + ':plugins/composer-glow', sha + ':.agents/plugins/marketplace.json'])
+    ])).split('\n');
+    if (ids.length !== 4 || !ids.every(id => /^[0-9a-f]{40}$/.test(id))) throw new Error();
+    return ids[0] === ids[2] && ids[1] === ids[3];
   }
-  if (versions.length !== 1) throw new Error('无法确定稳定版。');
-  return { version:versions[0], revision:main };
+  try { return await compare(join(market, '.git')); }
+  catch (error) {
+    if (error instanceof CommandTimeout) throw error;
+  }
+  // 本机市场还没有这两个提交时，仅取两份目录树，不检出文件，也不改写市场。
+  const dir = await fs.promises.mkdtemp(join(tmpdir(), 'composer-glow-'));
+  try {
+    await git(['init', '--bare', '--template=', dir]);
+    await git(['--git-dir', dir, 'fetch', '--no-tags', '--no-recurse-submodules', '--no-auto-maintenance',
+      '--depth=1', '--filter=blob:none', repo, main, release]);
+    try { return await compare(dir); }
+    catch (error) {
+      if (error instanceof CommandTimeout) throw error;
+      throw new UpdateError('无法核对插件内容');
+    }
+  } finally {
+    await fs.promises.rm(dir, { recursive:true, force:true });
+  }
+}
+
+// 正常发布只需 ls-remote。main 后续可独立更新文档，安装时仍须锁定查到的 main 提交。
+let verified;
+async function stableRelease({ timeout, probeTimeout = timeout, installed }) {
+  const deadline = performance.now() + timeout;
+  function git(args, limit = timeout) {
+    const remaining = Math.min(limit, deadline - performance.now());
+    if (remaining < 1) throw new CommandTimeout();
+    return run('/usr/bin/git', args, remaining);
+  }
+  try {
+    const refs = await git(['ls-remote', '--exit-code', '--refs', repo, 'refs/heads/main', 'refs/heads/v*'], probeTimeout);
+    const main = /^([0-9a-f]{40})\trefs\/heads\/main$/m.exec(refs)?.[1];
+    const versions = [];
+    for (const line of refs.split('\n')) {
+      const entry = /^([0-9a-f]{40})\trefs\/heads\/v(\d{1,9}\.\d{1,9}\.\d{1,9})$/.exec(line);
+      if (entry && !/(^|\.)0\d/.test(entry[2])) versions.push({ revision:entry[1], version:entry[2] });
+    }
+    if (!main || !versions.length) throw new UpdateError('未找到稳定版');
+    const exact = versions.find(item => item.revision === main);
+    const candidate = exact ?? versions.reduce((a, b) => newer(b.version, a.version) ? b : a);
+    if (versions.filter(item => item.revision === candidate.revision).length !== 1)
+      throw new UpdateError('稳定版标记冲突');
+    // 启动和退出只关心新版。仅文档变化时，不刷新市场，也不下载演示资源。
+    if (installed && !newer(candidate.version, installed)) return null;
+    // 手动检查后立即安装仍重新读取远端分支，只复用同一对不可变提交的比较结果。
+    if (!exact && (verified?.main !== main || verified.release !== candidate.revision)) {
+      if (!await samePlugin(git, main, candidate.revision)) throw new UpdateError('插件与稳定版不一致');
+      verified = { main, release:candidate.revision };
+    }
+    return { version:candidate.version, revision:main };
+  } catch (error) {
+    if (error instanceof UpdateError) throw error;
+    throw new UpdateError(error instanceof CommandTimeout ? '检查超时，请重试' : '请检查网络或 Git');
+  }
 }
 
 async function latestStable() {
-  return (await stableRelease(5000)).version;
+  return (await stableRelease({ timeout:9000, probeTimeout:5000 })).version;
 }
-
-class UpdateError extends Error {}
 
 function updateSource(requireDefaultHome) {
   if (requireDefaultHome && (__dirname !== base || (process.env.CODEX_HOME && process.env.CODEX_HOME !== codex)))
@@ -219,19 +276,23 @@ async function prepare(target, mode, expected, lock) {
     return installed();
   }
 
-  const original = check();
+  check();
   let plugin = await installed();
-  if (manual || prefetch) {
+  const startup = mode === 'startup' && plugin.version === current;
+  if (manual || prefetch || startup) {
     if (manual && current !== expected && !newer(expected, current)) throw new UpdateError('请重新检查版本');
     if (prefetch && newer(current, plugin.version)) return;
-    const timeout = Math.min(10000, deadline - performance.now());
-    if (timeout < 100) throw new UpdateError('更新超时，请重试');
-    const stable = await stableRelease(timeout).catch(() => { throw new UpdateError('无法核对稳定版，请重试'); });
-    if (prefetch) {
-      // 缓存可能比当前会话新，也可能落后于刚发布的稳定版。只补齐缺少的更新。
-      if (!newer(stable.version, plugin.version)) return;
+    const probeTimeout = Math.min(10000, deadline - performance.now());
+    if (probeTimeout < 100) throw new UpdateError('更新超时，请重试');
+    // 启动仍只给分支查询 3 秒。发现更高版本后才可用后续下载预算核对目录树。
+    const stable = await stableRelease({
+      timeout:startup ? start + 10000 - performance.now() : probeTimeout,
+      probeTimeout, installed:manual ? undefined : plugin.version
+    });
+    if (!stable) return;
+    if (!manual) {
       expected = stable.version;
-      deadline = start + 30000;
+      deadline = start + (prefetch ? 30000 : 10000);
     } else if (stable.version !== expected) throw new UpdateError('稳定版已变化，请重新检查');
     // 联网期间本机插件也可能已更新。刷新前再核对，已下载的版本直接复用。
     plugin = await installed();
@@ -245,22 +306,6 @@ async function prepare(target, mode, expected, lock) {
     }
     // 退出期间只准备 Codex 插件缓存。同步会重启常驻监听，留给下次启动交接。
     if (prefetch) return;
-  } else if (mode === 'startup' && plugin.version === current) {
-    if (!newer(manifest(source), current)) {
-      // 只查询 main 的提交号。检查期间 Codex 也可能已经更新了市场。
-      const head = await request('/usr/bin/git', ['ls-remote', '--exit-code', '--refs', repo, 'refs/heads/main']);
-      const revision = /^([0-9a-f]{40})\s+refs\/heads\/main$/.exec(head)?.[1];
-      if (!revision || (revision === original && check() === original)) return;
-      deadline = start + 10000;
-      plugin = await installed();
-      if (plugin.version === current && plugin.revision === original && !newer(manifest(source), current)) {
-        plugin = await refresh();
-      }
-    }
-    if (plugin.version === current && newer(manifest(source), current)) {
-      deadline = start + 10000;
-      plugin = await add();
-    }
   }
   const { version } = plugin;
   if (!manual && !newer(version, current)) return;
