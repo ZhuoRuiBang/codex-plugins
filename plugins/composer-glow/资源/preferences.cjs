@@ -12,10 +12,11 @@ if (!uid || process.geteuid() !== uid) throw new Error('请使用当前 Mac 的�
 const base = join(homedir(), 'Library', 'Application Support', 'ComposerGlowCSS');
 const marker = join(base, '.owner');
 const prefs = join(base, '外观.json');
-// 外圈粗细单独保存，外观.json 保留旧插件认识的六项。
+// 新增设置分别保存，旧版仍能读取外观.json 的六项和对话加载.json 的效果名。
 const frameFile = join(base, '外圈.json');
 const sendFile = join(base, '发射.json');
 const loadingFile = join(base, '对话加载.json');
+const loadingTimeFile = join(base, '加载时长.json');
 const paletteFile = join(base, '自定义配色.json');
 const busyError = '流光管理操作尚未结束，请稍后再试。';
 
@@ -87,7 +88,9 @@ function readAppearance() {
     value => validate({ ...settings, sendEffect:resolveSendEffect(value) }).sendEffect);
   const loadingEffect = readSettingsFile(loadingFile, '对话加载效果', 128, defaults.loadingEffect,
     value => validate({ ...settings, loadingEffect:value }).loadingEffect);
-  return { ...settings, frameWidth, sendEffect, loadingEffect };
+  const loadingMinSeconds = readSettingsFile(loadingTimeFile, '加载时长', 128, defaults.loadingMinSeconds,
+    value => validate({ ...settings, loadingMinSeconds:value }).loadingMinSeconds);
+  return { ...settings, frameWidth, sendEffect, loadingEffect, loadingMinSeconds };
 }
 
 // 与 resident.zsh 使用一致的锁顺序。插件和辅助程序共用 .owner 锁。
@@ -152,6 +155,7 @@ function saveAppearance(raw, fields = Object.keys(defaults)) {
     const previousFrame = inspectInstallation(true, frameFile);
     const previousSend = inspectInstallation(true, sendFile);
     const previousLoading = inspectInstallation(true, loadingFile);
+    const previousLoadingTime = inspectInstallation(true, loadingTimeFile);
     // 即使是全量提交，也要先在锁内确认磁盘格式，避免旧窗口覆盖新版偏好。
     let latest;
     try {
@@ -165,11 +169,12 @@ function saveAppearance(raw, fields = Object.keys(defaults)) {
     // 浮层打开期间，其他窗口或对话可能改过配色。只合并用户动过的项。
     for (const key of fields) latest[key] = value[key];
     const result = validate(latest);
-    const { frameWidth, sendEffect, loadingEffect, ...original } = result;
+    const { frameWidth, sendEffect, loadingEffect, loadingMinSeconds, ...original } = result;
     if (fields.some(key => Object.hasOwn(original, key))) writeSettingsFile(prefs, previous, original);
     if (fields.includes('frameWidth')) writeSettingsFile(frameFile, previousFrame, frameWidth);
     if (fields.includes('sendEffect')) writeSettingsFile(sendFile, previousSend, sendEffect);
     if (fields.includes('loadingEffect')) writeSettingsFile(loadingFile, previousLoading, loadingEffect);
+    if (fields.includes('loadingMinSeconds')) writeSettingsFile(loadingTimeFile, previousLoadingTime, loadingMinSeconds);
     return result;
   });
 }

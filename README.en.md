@@ -39,7 +39,9 @@ Sparks gather at the send button as you type or paste and scatter as you delete.
 
 ## Thread loading
 
-You can keep typing while a thread opens. If it takes longer than 150 ms, the loading effect appears. The clip shows **Stardust**, **Message Shimmer**, **Aurora Orbit** (the default), and **Code Rain**, in that order.
+By default, the animation appears after 150 ms. Set **对话加载 → 最短显示** to keep it on screen for at least **0.5–3 seconds**. If loading takes longer, the animation continues until the thread is ready. You can keep typing while you wait. Cached threads open immediately when Codex skips the loading step.
+
+The clip shows **Stardust**, **Message Shimmer**, **Aurora Orbit** (the default), and **Code Rain**, in that order.
 
 [![A loading animation plays above the composer while the thread opens](docs/media/loading.webp)](docs/media/loading.webp?raw=true)
 
@@ -58,7 +60,7 @@ All effects and borders share a two-color palette. Choose one of six presets or 
 
 - [Startup](plugins/composer-glow/资源/启动预览.html) — Select **A 六笔齐绘** and drag the timeline to see the six strokes and final burst.
 - [Send](plugins/composer-glow/资源/发送预览.html) — Select **星空跃** (Star Jump), type a message, and press Return.
-- [Loading](plugins/composer-glow/资源/对话加载预览.html) — Switch between four effects, color presets, and light or dark mode.
+- [Loading](plugins/composer-glow/资源/对话加载预览.html) — Switch effects, colors, or themes. Adjust **最短显示** and click **快速切换** to see when the messages appear.
 
 </details>
 
@@ -111,6 +113,7 @@ The settings panel uses Chinese labels. You can also select the plugin with `@` 
 | --- | --- |
 | 流光<br>静态<br>隐藏 | Animate the borders, keep them still, or hide them. macOS Reduce Motion also turns off animation. |
 | 发射效果<br>对话加载 | Choose how messages travel and how threads load. |
+| 最短显示 | Choose **自动** (Auto) or a minimum of 0.5 to 3 seconds in half-second steps. Longer loads keep playing until the thread is ready. |
 | 自定义 → 新增 | Save your own color pair alongside the six presets. |
 | 输入框粗细 | Adjust the composer border. Speed and direction affect only this border. |
 | 外圈粗细 | Adjust the thickness of the window border. |
@@ -135,7 +138,7 @@ Open the ring menu and click **检查版本** (Check version), then **立即更�
 <summary>Automatic updates and older versions</summary>
 
 - When you follow `main`, quitting Codex normally triggers a background check and download. The next launch picks up downloaded updates. Closing a window or force-quitting skips the exit check. Pinned versions, local sources, and paused installations skip automatic checks.
-- Version 1.4.7 and later support **立即更新**. If you update to 1.5.6 while Codex is open, restart Codex once to load the updated helper. If the panel already shows 1.5.6 at launch, you’re all set.
+- Version 1.4.7 and later support **立即更新**. If you update to 1.5.7 while Codex is open, restart Codex once to load the new timing control. If the panel already shows 1.5.7 at launch, you’re all set.
 - On 1.4.6 or earlier, ask Codex to verify that `glow-local` follows this repository’s `main` branch, refresh the marketplace, and update `composer-glow@glow-local` in place.
 
 </details>
@@ -144,6 +147,7 @@ Open the ring menu and click **检查版本** (Check version), then **立即更�
 
 | Version | Highlights |
 | --- | --- |
+| [v1.5.7](https://github.com/ZhuoRuiBang/codex-plugins/tree/v1.5.7) | All four thread-loading animations now support a minimum display time of 0.5 to 3 seconds. Auto keeps the default Codex timing. |
 | [v1.5.6](https://github.com/ZhuoRuiBang/codex-plugins/tree/v1.5.6) | Version checks now work after updates to the README or demo images. The panel gives separate messages for timeouts, connection problems, and release mismatches. |
 | [v1.5.5](https://github.com/ZhuoRuiBang/codex-plugins/tree/v1.5.5) | Renamed 输入框流光 to Composer Glow · Codex 流光 and kept existing settings. Both READMEs now include separate demos for startup, sending, thread loading, and customization. |
 | [v1.5.4](https://github.com/ZhuoRuiBang/codex-plugins/tree/v1.5.4) | Balanced the spacing around Check version and removed an extra gap in narrow windows. |

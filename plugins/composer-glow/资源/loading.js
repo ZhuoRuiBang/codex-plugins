@@ -4,12 +4,20 @@
 function watchGlowLoading(appearance) {
   const selector = '[data-thread-opening-pending]';
   const transcript = '[data-thread-user-message-navigation-content]';
-  const hidden = ':is([inert], [hidden], [aria-hidden="true"], [data-codex-inactive-chat-pane])';
+  const hidden = ':is([inert], [hidden], [aria-hidden="true"], [data-codex-inactive-chat-pane], [data-app-shell-active-page="false"])';
   const visibleTranscript = transcript + ':not(' + hidden + ', ' + hidden + ' *)';
   const active = new Map();
-  const fading = new Map();
+  const finishing = new Map();
+  const motion = matchMedia('screen and (prefers-reduced-motion: no-preference) and (forced-colors: none) and (update: fast)');
   // 本地预览有默认值，正式窗口等首次设置到达后再决定是否观察文档。
   let settings = appearance?.defaults ?? { mode:'off' };
+  function canAnimate() {
+    return settings.mode === 'animated' && motion.matches && !document.hidden &&
+      document.documentElement?.dataset.reducedMotion !== 'true';
+  }
+  function minimum() {
+    return settings.loadingMinSeconds && canAnimate() ? settings.loadingMinSeconds * 1000 : 0;
+  }
   function add(parent, name, cls) {
     const item = document.createElement(name);
     if (cls) item.className = cls;
@@ -18,6 +26,8 @@ function watchGlowLoading(appearance) {
   }
   function clear(view) {
     clearTimeout(view.timer);
+    view.timer = null;
+    view.shownAt = null;
     view.waitForContent?.disconnect();
     view.exit?.cancel();
     view.enter?.cancel();
@@ -27,7 +37,8 @@ function watchGlowLoading(appearance) {
     view.layer = null;
   }
   // 分栏初次挂载时尺寸可能尚未确定。比较相邻两帧的中心，避免在临时位置亮起。
-  function reveal(layer, signal) {
+  function reveal(view) {
+    const { layer, events:{ signal } } = view;
     let frame;
     function settle(before) {
       frame = requestAnimationFrame(() => {
@@ -40,13 +51,20 @@ function watchGlowLoading(appearance) {
           return;
         }
         layer.setAttribute('data-cg-ready', '');
+        if (canAnimate()) view.shownAt = performance.now();
+        if (active.get(view.host) === view) maskPending(view);
+        else waitOrFade(view);
       });
     }
     const layout = new ResizeObserver(() => {
       cancelAnimationFrame(frame);
       const rect = layer.getBoundingClientRect();
-      if (rect.width < 96 || rect.height < 96) layer.removeAttribute('data-cg-ready');
-      else if (!layer.hasAttribute('data-cg-ready')) settle(rect);
+      if (rect.width < 96 || rect.height < 96) {
+        view.shownAt = null;
+        layer.removeAttribute('data-cg-ready');
+        layer.removeAttribute('data-cg-hold');
+        finish(view);
+      } else if (!layer.hasAttribute('data-cg-ready')) settle(rect);
     });
     layout.observe(layer);
     signal.addEventListener('abort', () => {
@@ -160,10 +178,16 @@ function watchGlowLoading(appearance) {
     document.addEventListener('visibilitychange', sync, { signal });
     signal.addEventListener('abort', () => viewport.disconnect(), { once:true });
   }
+  // 正文可能比等待标记的移除早一帧。先在本栏预留布局，交接时再放开正文。
+  function maskPending(view) {
+    const hold = !!minimum() && !view.host.closest(hidden);
+    if (hold && view.layer.hasAttribute('data-cg-ready')) view.shownAt ??= performance.now();
+    view.layer.toggleAttribute('data-cg-hold', hold);
+  }
   function render(view) {
     const effect = settings.loadingEffect;
     if (settings.mode === 'off') return clear(view);
-    if (view.layer && view.effect === effect) return;
+    if (view.layer && view.effect === effect) return maskPending(view);
     clear(view);
     view.effect = effect;
     const layer = view.layer = document.createElement('div');
@@ -189,26 +213,32 @@ function watchGlowLoading(appearance) {
         svg(star, 'path', { d:'M32 0Q35 29 64 32Q35 35 32 64Q29 35 0 32Q29 29 32 0Z' });
       }
     }
+    maskPending(view);
     view.host.append(layer);
-    reveal(layer, view.events.signal);
+    reveal(view);
   }
   function pending(view) {
     return view.host.isConnected && view.marker.parentElement === view.host && view.marker.matches(selector);
   }
-  function track(marker) {
-    const host = marker.parentElement;
+  function track(marker, host = marker.parentElement) {
     if (!host?.matches('.relative.flex-1') || active.has(host) || !host.isConnected) return;
-    finishFade(host);
+    const previous = finishing.get(host);
+    if (previous) finish(previous);
     const view = { host, marker };
     active.set(host, view);
+    if (minimum()) {
+      render(view);
+      if (!pending(view)) untrack(view);
+      return;
+    }
     view.timer = setTimeout(() => {
       view.timer = null;
       if (pending(view)) render(view);
     }, 150);
   }
-  function finishFade(host, view = fading.get(host)) {
-    if (!view || fading.get(host) !== view) return;
-    fading.delete(host);
+  function finish(view) {
+    if (finishing.get(view.host) !== view) return;
+    finishing.delete(view.host);
     clear(view);
   }
   // 只淡入当前分栏的消息正文。保留客户端原本的透明度和滚动位置。
@@ -229,69 +259,121 @@ function watchGlowLoading(appearance) {
     view.waitForContent = new MutationObserver(start);
     view.waitForContent.observe(view.host, {
       subtree:true, childList:true,
-      attributeFilter:['hidden', 'inert', 'aria-hidden', 'data-codex-inactive-chat-pane', 'data-thread-user-message-navigation-content']
+      attributeFilter:['hidden', 'inert', 'aria-hidden', 'data-codex-inactive-chat-pane',
+        'data-app-shell-active-page', 'data-thread-user-message-navigation-content']
     });
   }
   function untrack(view) {
     active.delete(view.host);
+    if (!view.layer?.isConnected) return clear(view);
+    finishing.set(view.host, view);
+    waitOrFade(view);
+  }
+  function waitOrFade(view) {
     const { host, layer } = view;
-    if (!layer?.isConnected || !layer.hasAttribute('data-cg-ready') ||
-        document.hidden || settings.mode !== 'animated') return clear(view);
+    if (finishing.get(host) !== view || view.exit) return;
+    clearTimeout(view.timer);
+    if (!layer.isConnected || !canAnimate() || host.closest(hidden)) return finish(view);
+    const duration = minimum();
+    if (duration) {
+      // 快速打开时正文可能比动画首帧更早就绪。先隐藏本栏正文，布局始终未就绪则放行。
+      const now = performance.now();
+      if (view.shownAt == null) {
+        // 拖动滑块时也只给未就绪的图层一次等待机会。
+        view.layoutDeadline ??= now + 500;
+        if (now >= view.layoutDeadline) return finish(view);
+        layer.setAttribute('data-cg-hold', '');
+        view.timer = setTimeout(() => finish(view), Math.ceil(view.layoutDeadline - now));
+        return;
+      }
+      const remaining = view.shownAt + duration - now;
+      if (remaining > 0) {
+        layer.setAttribute('data-cg-hold', '');
+        view.timer = setTimeout(() => waitOrFade(view), Math.ceil(remaining));
+        return;
+      }
+    }
+    layer.removeAttribute('data-cg-hold');
+    if (!layer.hasAttribute('data-cg-ready')) return finish(view);
     const style = getComputedStyle(layer);
     const alpha = Number(style.opacity);
     if (style.display === 'none' || style.getPropertyValue('--cg-still').trim() === 'none' ||
-        alpha < .03) return clear(view);
+        alpha < .03) return finish(view);
     // 可能尚在淡入，按当前亮度交接。动画结束前各层继续运动。
     const timing = { duration:Math.round(180 + 180 * alpha), easing:'cubic-bezier(.32,0,.22,1)' };
     view.exit = layer.animate([{ opacity:alpha }, { opacity:0 }], { ...timing, fill:'forwards' });
-    fading.set(host, view);
-    const done = () => finishFade(host, view);
+    const done = () => finish(view);
     view.exit.finished.then(done, done);
     fadeTranscript(view, alpha, timing);
   }
+  function syncActive() {
+    // 从后台恢复时，原来的 150 毫秒定时器可能还没触发。
+    for (const view of active.values()) if ((view.layer || minimum()) && pending(view)) render(view);
+  }
+  function syncVisibility() {
+    syncActive();
+    if (!canAnimate()) for (const view of finishing.values()) finish(view);
+  }
   const changes = new MutationObserver(records => {
-    for (const view of fading.values()) if (!view.layer.isConnected) finishFade(view.host);
+    for (const view of finishing.values()) if (!view.layer.isConnected) finish(view);
     for (const view of active.values()) {
       if (pending(view)) continue;
       // 客户端会把静默等待的 span 换成读屏用的状态节点，中间不应闪回空白。
       const replacement = view.host.isConnected && Array.from(view.host.children).find(node => node.matches(selector));
-      if (replacement && replacement.localName !== view.marker.localName) view.marker = replacement;
+      if (replacement && view.marker.localName === 'span' && replacement.localName !== 'span') view.marker = replacement;
       else untrack(view);
     }
     for (const record of records) {
       if (record.type === 'attributes') {
+        if (record.attributeName === 'data-reduced-motion') syncVisibility();
         if (record.target.matches(selector)) track(record.target);
         continue;
       }
       for (const node of record.addedNodes) {
-        if (node.nodeType !== 1 || !node.isConnected) continue;
+        if (node.nodeType !== 1) continue;
+        if (!node.isConnected) {
+          // 同一轮 DOM 更新内已添加又移除的等待标记。只接受原分栏已有正文的情况。
+          if (node.matches(selector) && minimum() && record.target.matches?.('.relative.flex-1') &&
+              !record.target.querySelector(':scope > ' + selector) && record.target.querySelector(visibleTranscript))
+            track(node, record.target);
+          continue;
+        }
         if (node.matches(selector)) track(node);
         // 等待标记在正文之外。内容追加和装饰层挂载时无需搜索它们的子树。
         else if (node.childElementCount && !node.matches('.cg-opening, ' + transcript) &&
-            !record.target.closest?.(transcript)) node.querySelectorAll(selector).forEach(track);
+            !record.target.closest?.(transcript)) node.querySelectorAll(selector).forEach(marker => track(marker));
       }
     }
   });
   function start() {
     changes.observe(document, { subtree:true, childList:true, attributeFilter:['data-thread-opening-pending'] });
-    document.querySelectorAll(selector).forEach(track);
+    if (document.documentElement) changes.observe(document.documentElement, { attributeFilter:['data-reduced-motion'] });
+    document.addEventListener('visibilitychange', syncVisibility);
+    motion.addEventListener('change', syncVisibility);
+    document.querySelectorAll(selector).forEach(marker => track(marker));
   }
   function stop() {
     changes.disconnect();
+    document.removeEventListener('visibilitychange', syncVisibility);
+    motion.removeEventListener('change', syncVisibility);
     for (const view of active.values()) clear(view);
     active.clear();
-    for (const host of fading.keys()) finishFade(host);
+    for (const view of finishing.values()) finish(view);
   }
   if (settings.mode !== 'off') start();
   return {
     update(next) {
-      if (next.loadingEffect === settings.loadingEffect && next.mode === settings.mode) return;
+      if (next.loadingEffect === settings.loadingEffect && next.mode === settings.mode &&
+          next.loadingMinSeconds === settings.loadingMinSeconds) return;
       const wasOff = settings.mode === 'off';
       settings = next;
       if (next.mode === 'off') return stop();
       if (wasOff) return start();
-      if (next.mode !== 'animated') for (const host of fading.keys()) finishFade(host);
-      for (const view of active.values()) if (view.timer === null && pending(view)) render(view);
+      for (const view of finishing.values()) {
+        if (next.mode !== 'animated') finish(view);
+        else if (!view.exit) waitOrFade(view);
+      }
+      syncActive();
     },
     dispose:stop
   };

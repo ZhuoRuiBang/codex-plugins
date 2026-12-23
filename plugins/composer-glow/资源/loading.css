@@ -25,6 +25,10 @@
   animation: var(--cg-still, cg-open-appear 270ms cubic-bezier(.32, 0, .32, 1));
 }
 .cg-opening[data-cg-ready]:has(> .cg-history) { animation-duration: 145ms }
+/* 正文可在等待期间挂载或替换。只保留它的布局，不遮挡输入框，图层移除即恢复。 */
+.relative.flex-1:has(> .cg-opening[data-cg-hold]) [data-thread-user-message-navigation-content] {
+  visibility: hidden;
+}
 :root[data-reduced-motion="true"] .cg-opening { --cg-still: none }
 @media (prefers-reduced-motion: reduce), (update: slow), (update: none) {
   .cg-opening { --cg-still: none }

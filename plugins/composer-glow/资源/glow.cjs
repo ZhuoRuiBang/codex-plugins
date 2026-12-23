@@ -119,7 +119,7 @@ function observeInstallation(onChange, onRemoved, onUpdate, client, onReload) {
     watcher = fs.watch(base, { persistent: false }, (_, filename) => {
       if (stopped) return;
       if (!filename || filename === '.ui-ready' || filename === '.plugin-paused') checkUpdate = true;
-      else if (!['.glow-reload', '外观.json', '外圈.json', '发射.json', '对话加载.json', '.owner'].includes(filename)) return;
+      else if (!['.glow-reload', '外观.json', '外圈.json', '发射.json', '对话加载.json', '加载时长.json', '.owner'].includes(filename)) return;
       clearTimeout(timeout);
       timeout = setTimeout(load, 80);
     });
@@ -311,7 +311,7 @@ function runSession(name) {
     if (closed || removed) return;
     if (previewEffect) settings = { ...settings, sendEffect:previewEffect };
     if (!appearance.differs(settings, current)) return;
-    // 速度和对话加载效果由控件直接同步，不必为它们逐窗查询页面和生成样式表。
+    // 速度和对话加载设置由控件直接同步，不必为它们逐窗查询页面和生成样式表。
     const changed = appearance.styleDiffers(settings, current);
     current = settings;
     for (const [sid, { controller }] of sessions) {

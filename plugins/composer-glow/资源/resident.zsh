@@ -34,7 +34,7 @@ runtime=(watch.js launch.zsh startup.cjs glow.cjs resident.zsh
          effects.cjs intro.js composer-glow.css flow.css flow.js loading.css loading.js charge.css charge.js beam.js trails.js hybrid.js flight.js send.js
          toolbar.js toolbar.css panel.js palettes.js palettes.css curve.js curve.css)
 legacy_files=(启动流光.command)
-managed_files=("${legacy_files[@]}" ready.pid 状态.txt .glow-reload 外观.json 外圈.json 发射.json 对话加载.json 自定义配色.json .plugin-paused .plugin-owner .ui-ready "${runtime[@]}")
+managed_files=("${legacy_files[@]}" ready.pid 状态.txt .glow-reload 外观.json 外圈.json 发射.json 对话加载.json 加载时长.json 自定义配色.json .plugin-paused .plugin-owner .ui-ready "${runtime[@]}")
 ready="$base/ready.pid"
 stateFile="$base/状态.txt"
 owned_file() { [[ -f "$1" && ! -L "$1" && -O "$1" ]]; }

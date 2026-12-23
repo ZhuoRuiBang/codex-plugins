@@ -25,7 +25,7 @@
   button { font: inherit; background: transparent; color: inherit; border: 0; border-radius: 9px;
     padding: 0 12px; min-height: 36px; cursor: pointer }
   button:hover, button[aria-pressed="true"] { background: var(--hover) }
-  button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px }
+  :is(button, input):focus-visible { outline: 2px solid currentColor; outline-offset: 2px }
   .choices { margin-right: auto }
   .choices button { color: var(--muted) }
   .choices button[aria-pressed="true"] { color: inherit; box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 15%, transparent) }
@@ -41,6 +41,9 @@
   .composer { position: absolute; z-index: 10; inset: auto 6% 5%; max-width: 680px; margin: auto; padding: 14px 16px clamp(14px, 6cqh, 32px);
     background: var(--box); border-radius: 20px; color: var(--muted); box-shadow: 0 5px 20px -8px #0003 }
   footer span { margin-left: auto; color: var(--muted); font-size: 13px }
+  .duration { display: inline-flex; align-items: center; gap: 10px; padding: 0 12px; min-height: 36px }
+  .duration input { width: clamp(104px, 15vw, 170px); margin: 0; accent-color: var(--cg-b); cursor: pointer }
+  .duration output { min-width: 3.5em; font-variant-numeric: tabular-nums; color: var(--muted) }
   @media (width < 820px) {
     h1 { flex: 1 0 100% }
     .choices { margin-block: 4px }
@@ -64,7 +67,7 @@
   <section class="relative flex-1" aria-label="对话示例">
     <article data-thread-user-message-navigation-content hidden>
       <p>何时会看到动画？</p>
-      如果在 150 毫秒内加载完成，对话会直接显示。等待时间更长时，加载提示会持续到内容就绪。
+      自动模式下，加载不足 150 毫秒就直接显示对话。设置最短显示时间后，动画播满指定时间且对话加载完成，才会显示正文。
     </article>
     <div class="composer" data-composer-surface-variant="default" data-composer-overflow="auto">
       <span data-composer-input>给 Codex 发消息</span>
@@ -74,7 +77,8 @@
     <button id="quick" data-wait="100">快速切换</button>
     <button id="normal" data-wait="1100">正常加载</button>
     <button data-wait="0" aria-pressed="true">持续等待</button>
-    <button id="finish">显示消息</button>
+    <button id="finish">结束加载</button>
+    <label class="duration">最短显示<input type="range" aria-label="对话加载动画最短显示时间"><output>自动</output></label>
     <span role="status"></span>
   </footer>
 </main>
@@ -112,13 +116,25 @@
   const feedback = document.querySelector('[role="status"]');
   const loop = document.querySelector('[data-wait="0"]');
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  const duration = document.querySelector('.duration input');
+  const value = document.querySelector('.duration output');
+  Object.assign(duration, GlowAppearance.ranges.loadingMinSeconds);
+  duration.value = settings.loadingMinSeconds;
+  duration.oninput = () => {
+    const seconds = duration.valueAsNumber;
+    settings = { ...settings, loadingMinSeconds:seconds };
+    value.textContent = seconds ? seconds + ' 秒' : '自动';
+    duration.setAttribute('aria-valuetext', value.textContent);
+    loading.update(settings);
+  };
+  duration.oninput();
   let timer;
   function finish() {
     clearTimeout(timer);
     marker.remove();
     messages.hidden = false;
     loop.ariaPressed = 'false';
-    feedback.textContent = '对话已就绪';
+    feedback.textContent = '内容已加载';
   }
   function load(wait) {
     clearTimeout(timer);

@@ -4,11 +4,12 @@
 const GlowAppearance = (() => {
   const defaults = Object.freeze({
     first: '#59eaff', second: '#d0a1ff', speed: 300, width: 1, frameWidth: 1,
-    reverse: false, mode: 'animated', sendEffect: 'energy', loadingEffect: 'aurora'
+    reverse: false, mode: 'animated', sendEffect: 'energy', loadingEffect: 'aurora', loadingMinSeconds: 0
   });
   const ranges = {
     width: { min: 1, max: 3, step: 0.5 },
     frameWidth: { min: 1, max: 2, step: 0.5 },
+    loadingMinSeconds: { min: 0, max: 3, step: 0.5 },
     speed: { min: 140, max: 840, step: 1 }
   };
   const modes = [['流光', 'animated'], ['静态', 'static'], ['隐藏', 'off']];
@@ -78,10 +79,11 @@ const GlowAppearance = (() => {
   }
   const sameSpeed = (a, b) => a === b ||
     (Array.isArray(a) && Array.isArray(b) && JSON.stringify(a) === JSON.stringify(b));
-  // 速度调整和加载效果由对应组件处理，均不改变文档样式表。
-  const styleKeys = Object.keys(defaults).filter(key => key !== 'speed' && key !== 'loadingEffect');
+  // 速度和对话加载设置由对应组件处理，均不改变文档样式表。
+  const styleKeys = Object.keys(defaults).filter(key => !['speed', 'loadingEffect', 'loadingMinSeconds'].includes(key));
   const styleDiffers = (a, b) => styleKeys.some(key => a[key] !== b[key]);
-  const differs = (a, b) => styleDiffers(a, b) || a.loadingEffect !== b.loadingEffect || !sameSpeed(a.speed, b.speed);
+  const differs = (a, b) => styleDiffers(a, b) || a.loadingEffect !== b.loadingEffect ||
+    a.loadingMinSeconds !== b.loadingMinSeconds || !sameSpeed(a.speed, b.speed);
 
   function validate(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
@@ -91,12 +93,13 @@ const GlowAppearance = (() => {
         !validSpeed(raw.speed) || !inRange(raw.width, ranges.width) || !inRange(raw.frameWidth, ranges.frameWidth) ||
         typeof raw.reverse !== 'boolean' || !modes.some(([, value]) => value === raw.mode) ||
         !sendEffects.some(([, value]) => value === raw.sendEffect) ||
-        !loadingEffects.some(([, value]) => value === raw.loadingEffect)) {
+        !loadingEffects.some(([, value]) => value === raw.loadingEffect) ||
+        !inRange(raw.loadingMinSeconds, ranges.loadingMinSeconds)) {
       throw new Error('流光设置无效，请恢复默认后重新保存。');
     }
     return { first: raw.first.toLowerCase(), second: raw.second.toLowerCase(),
       speed: raw.speed, width: raw.width, frameWidth: raw.frameWidth, reverse: raw.reverse,
-      mode: raw.mode, sendEffect: raw.sendEffect, loadingEffect: raw.loadingEffect };
+      mode: raw.mode, sendEffect: raw.sendEffect, loadingEffect: raw.loadingEffect, loadingMinSeconds: raw.loadingMinSeconds };
   }
 
   // 仅读取时迁移旧设置。未知格式和同时带有两种速度字段的文件禁止覆盖。
@@ -111,11 +114,12 @@ const GlowAppearance = (() => {
       raw = { ...rest, speed };
     }
     if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
-        Object.keys(raw).some(key => ['frameWidth','sendEffect','loadingEffect'].includes(key) || !Object.hasOwn(defaults, key))) {
+        Object.keys(raw).some(key => ['frameWidth','sendEffect','loadingEffect','loadingMinSeconds'].includes(key) ||
+          !Object.hasOwn(defaults, key))) {
       throw new UnsupportedPreferences('请使用支持此格式的流光版本，原设置已保留。');
     }
     return validate({ reverse: defaults.reverse, mode: defaults.mode, frameWidth: defaults.frameWidth,
-      sendEffect: defaults.sendEffect, loadingEffect: defaults.loadingEffect, ...raw });
+      sendEffect: defaults.sendEffect, loadingEffect: defaults.loadingEffect, loadingMinSeconds: defaults.loadingMinSeconds, ...raw });
   }
 
   function variables(raw) {

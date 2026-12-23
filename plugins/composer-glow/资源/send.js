@@ -542,13 +542,19 @@ function watchGlowSend(appearance, flow, root = document, feedback = {}) {
     watcher.observe(root, { childList:true, subtree:true,
       attributeFilter:['data-turn-key', 'data-user-message-bubble', 'data-composer-rail-item', 'hidden', 'inert', 'aria-hidden',
         'data-app-shell-active-page', 'data-codex-inactive-chat-pane', 'data-composer-placement',
-        'data-composer-input-variant'] });
+        'data-composer-input-variant', 'data-cg-hold'] });
     // 清稿可能只修改文本节点，无需监听整段对话的流式文字。
     watcher.observe(field, { subtree:true, characterData:true });
     // 预览容器外的页面也能滚动。仅在本次等待期间跟随视口，和节点变化合并到同一帧。
     document.addEventListener('scroll', schedule, options);
     window.addEventListener('resize', schedule, options);
-    const timer = setTimeout(finish, home ? 6000 : 2600);
+    // 最短显示可达 3 秒。只有原等待期满且本栏正文仍被加载动画隐藏时，才延长找气泡的时间。
+    let timer = setTimeout(() => {
+      if (!home && box.isConnected && !box.closest(inactive) &&
+          conversation(box).querySelector('.cg-opening[data-cg-hold]')) {
+        timer = setTimeout(finish, 3400);
+      } else finish();
+    }, home ? 6000 : 2600);
     pending = { finish, cleared, dropIntake, submitted };
     schedule();
   }

@@ -116,29 +116,37 @@ module.exports = function mountPanel(panel, appearance, { edit, flush, onRefresh
   animationSetting('发射效果', appearance.sendEffects, 'sendEffect');
   const loading = animationSetting('对话加载', appearance.loadingEffects, 'loadingEffect');
   inputs.push(draft => loading.classList.toggle('still', draft.mode !== 'animated'));
+  rangeSetting('loadingMinSeconds', '最短显示', value => value ? value + ' 秒' : '自动');
   function setEffectColors({ first, second }) {
     body.style.setProperty('--sample-a', first);
     body.style.setProperty('--sample-b', second);
   }
   const picker = mountPalettes(div(body, 'cg-palettes'), appearance, { edit, flush, preview, change });
   inputs.push(picker.update);
-  for (const [field, title] of [['width', '输入框粗细'], ['frameWidth', '外圈粗细']]) {
+  function rangeSetting(field, title, format) {
+    const duration = field === 'loadingMinSeconds';
     const row = element(body, 'label', 'setting');
     element(row, 'span', '', title);
     const slider = element(row, 'input');
     slider.type = 'range';
-    label(slider, title);
+    label(slider, duration ? '对话加载动画最短显示时间' : title);
+    if (duration) {
+      row.title = '滑到最左侧跟随 Codex。设置的是最短显示时间，加载更久时会等到对话就绪。';
+      slider.setAttribute('aria-description', row.title);
+    }
     Object.assign(slider, appearance.ranges[field]);
     const out = element(row, 'output');
     slider.oninput = () => edit({ [field]:slider.valueAsNumber }, true);
     slider.onchange = flush;
     inputs.push((draft, busy) => {
       if (slider.valueAsNumber !== draft[field]) slider.value = draft[field];
-      slider.disabled = busy || draft.mode === 'off';
-      out.textContent = draft[field] + ' px';
+      slider.disabled = busy || (duration ? draft.mode !== 'animated' : draft.mode === 'off');
+      out.textContent = format(draft[field]);
       slider.setAttribute('aria-valuetext', out.textContent);
     });
   }
+  rangeSetting('width', '输入框粗细', value => value + ' px');
+  rangeSetting('frameWidth', '外圈粗细', value => value + ' px');
   inputs.push(mountSpeedCurve(div(body, 'cg-curve'), appearance, { edit, flush }));
   animationSetting('流动方向', [['顺时针',false],['逆时针',true]], 'reverse');
 
