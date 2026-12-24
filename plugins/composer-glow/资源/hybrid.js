@@ -104,6 +104,8 @@ function glowSpriteFrames(plan,config) {
   const dx=endX-x, dy=endY-cy;
   const flight=(plan.hit-plan.launch)/factor, tail=beam ? beam.trail : 108+40*q;
   const split=flight/(flight+tail);
+  // 记录光头在两轴上的进度。起终点移动时，原弧线的固定弯曲项相消。
+  const route=beam && {x,cy,endX,endY,weights:[]};
   const smooth=v=>{ const u=clamp(v); return u*u*(3-2*u); };
   for (let i=0;i<=32;i++) {
     const u=Math.min(1,i/24), fade=Math.max(0,(i-24)/8);
@@ -111,6 +113,7 @@ function glowSpriteFrames(plan,config) {
     if (beam) {
       const t=u*beam.flight+fade*tail;
       const a=glowBeamPosition(beam,t), b=glowBeamPosition(beam,t-tail);
+      if (!fade) route.weights.push([glowBeamX(1,a)-glowBeamX(0,a),a]);
       const hx=x+glowBeamX(dx,a), hy=cy+dy*a;
       const vx=hx-x-glowBeamX(dx,b), vy=dy*(a-b);
       const angle=Math.atan2(dy*.004,glowBeamX(dx,a+.002)-glowBeamX(dx,a-.002));
@@ -126,7 +129,7 @@ function glowSpriteFrames(plan,config) {
       }
     }
   }
-  return {layers,split};
+  return {layers,split,route};
 }
 
 // DOM 只接管已完成的位图。动画结束后复用画布，不在发送时读回像素或创建大图集。
@@ -142,7 +145,7 @@ function glowSpriteNode({bitmap,anchor}) {
   return node;
 }
 
-function playGlowSprites(nodes,{layers,split},plan,layer) {
+function playGlowSprites(nodes,{layers,split,route},plan,layer) {
   if (!nodes?.length || nodes.length!==layers.length || nodes[0].parentNode) return;
   const clip=document.createElement('div');
   clip.className='cg-flight cg-projectile';
@@ -152,13 +155,39 @@ function playGlowSprites(nodes,{layers,split},plan,layer) {
     zIndex:'2147483644'});
   const tracks=[];
   const duration=(plan.hit-plan.launch)/split;
+  // 光头和光带保留原来的合成动画。只在端点变化时给共同的父层补一条位移轨道，
+  // 即使随后页面繁忙，也会沿最新的路径一直走到气泡，再停在最终偏移量上。
+  const carrier=route ? document.createElement('div') : clip;
+  let correction;
+  function retarget() {
+    const x=plan.x-route.x, y=plan.cy-route.cy;
+    const dx=plan.endX-route.endX-x, dy=plan.endY-route.endY-y;
+    if (!correction && !x && !y && !dx && !dy) return true;
+    const transform=route.weights.map(([px,py])=>'translate3d('+(x+dx*px)+'px,'+(y+dy*py)+'px,0)');
+    try {
+      if (correction) correction.effect.setKeyframes({transform});
+      else {
+        correction=carrier.animate({transform},{duration:plan.hit-plan.launch,fill:'both'});
+        tracks.push(correction);
+        correction.startTime=plan.launch;
+      }
+      clip.style.clipPath='inset('+(plan.endY-1)+'px 0 -100% 0)';
+      return true;
+    } catch { return false; }
+  }
   function stop() {
     for (const track of tracks) track.cancel();
+    if (carrier!==clip) carrier.replaceChildren();
     clip.remove();
     clip.replaceChildren();
   }
   try {
-    clip.append(...nodes);
+    if (route) {
+      carrier.style.position='absolute';
+      carrier.style.inset='0';
+      clip.append(carrier);
+    }
+    carrier.append(...nodes);
     layer.append(clip);
     for (const [i,node] of nodes.entries()) {
       const track=node.animate(layers[i],{duration,fill:'both'});
@@ -167,7 +196,8 @@ function playGlowSprites(nodes,{layers,split},plan,layer) {
     }
   } catch { stop(); return; }
 
-  return {stop};
+  if (route && !retarget()) return stop();
+  return {stop,retarget:route ? retarget : null};
 }
 
 function createGlowSpriteCache() {
@@ -207,7 +237,23 @@ function createGlowSpriteCache() {
   }
   function prepare(worker,config,plan,begin) {
     const entry=preload(worker,config.palette);
-    if (!entry || entry.nodes===null || entry.nodes?.[0]?.parentNode) return begin();
+    function mount(frames) {
+      if (config.beam && Element.prototype.animate) return layer=>{
+        // 连续发送或线程忙时也让浏览器独立播放光束。临时素材随本次飞行释放。
+        let nodes=entry?.nodes, sprites;
+        try {
+          if (!nodes?.length || nodes[0].parentNode) {
+            sprites=makeGlowSprites(config.palette);
+            nodes=sprites.map(glowSpriteNode);
+          }
+          return playGlowSprites(nodes,frames || glowSpriteFrames(plan,config),plan,layer);
+        } catch { return; }
+        finally { if (sprites) for (const {bitmap} of sprites) bitmap.close(); }
+      };
+      const nodes=entry?.nodes;
+      return frames && nodes?.length ? layer=>playGlowSprites(nodes,frames,plan,layer) : null;
+    }
+    if (!entry || entry.nodes===null || entry.nodes?.[0]?.parentNode) return begin(mount());
     entry.requested++;
     const motion=++serial;
     function finish(frames) {
@@ -215,10 +261,9 @@ function createGlowSpriteCache() {
       entry.requested--;
       clearTimeout(timer);
       // 预绘和关键帧由同一个 Worker 按顺序返回，首次切换效果也能用上位图。
-      const nodes=entry.nodes;
-      begin(frames && nodes?.length ? layer=>playGlowSprites(nodes,frames,plan,layer) : null);
+      begin(mount(frames));
     }
-    // 只等待视觉素材，不阻塞消息提交。超时或同款连续发送时由原画布完整绘制。
+    // 只等待视觉素材，不阻塞消息提交。超过 48ms 时直接使用本地可用的绘制路径。
     const timer=setTimeout(finish,48);
     pending.set(motion,finish);
     try { worker.postMessage({motion,config,plan}); }

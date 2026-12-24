@@ -213,15 +213,20 @@ function hasSessionLockFile() {
 // 由已有的会话进程统一查询 macOS。空闲页数忽略了可回收缓存，不能据此停用动效。
 function watchMemoryPressure(onChange) {
   let paused = false, normal = 0, stopped = false, timer, query;
-  function read(ready) {
+  function read(ready, confirming = false) {
     query = execFile('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_vm_pressure_level'],
-      { timeout:1500, maxBuffer:1024 }, (error, output) => {
+      { timeout:confirming ? 500 : 1500, maxBuffer:1024 }, (error, output) => {
         query = null;
         if (!stopped) {
           const level = error ? 0 : Number(output);
           const before = paused;
-          // DISPATCH_MEMORYPRESSURE_NORMAL / WARN / CRITICAL。失败时保持上一状态。
-          if (level === 2 || level === 4) paused = true;
+          // 运行中首次 WARN 可能只是一瞬，半秒后复核一次。启动已告警或 CRITICAL 立即暂停。
+          if (level === 2 && !paused && !ready && !confirming) {
+            timer = setTimeout(read, 500, undefined, true).unref();
+            return;
+          }
+          // 复核失败时按刚才的警告处理，只有明确恢复正常才保留正在播放的特效。
+          if (level === 2 || level === 4 || (confirming && level !== 1)) paused = true;
           normal = paused && level === 1 ? normal + 1 : 0;
           if (normal >= 2) paused = false;
           if (!ready && before !== paused) onChange();
@@ -231,7 +236,7 @@ function watchMemoryPressure(onChange) {
       });
   }
   return {
-    ready:new Promise(read),
+    ready:new Promise(resolve => read(resolve)),
     get paused() { return paused; },
     stop() {
       stopped = true;

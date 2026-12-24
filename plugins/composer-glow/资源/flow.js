@@ -317,10 +317,10 @@ function watchGlowFlow(appearance, onIdle) {
     });
     const visibility = new IntersectionObserver(entries => {
       if (!passes.has(entry) || entries.at(-1).isIntersecting) return;
-      // 命中前可能滚回气泡。由飞行跟踪在到达时决定是否保留绕边。
-      if (performance.now() < impactTime) return;
+      // 命中前滚出视口可以等它滚回。光层本身被重绘移除时则立即接回，保留命中时间。
+      if (light.isConnected && performance.now() < impactTime) return;
       // 宿主可能替换整个气泡，也可能只重写内容。复用原光层和进度，真正滚出视口才收尾。
-      const sample = getBubble(performance.now());
+      const sample = getBubble(performance.now(), impactTime);
       // 飞行中临时气泡可能先卸载、下一帧才换成正式气泡。由飞行跟踪负责限时重接或取消。
       if (sample === null) return;
       const next = sample?.target;

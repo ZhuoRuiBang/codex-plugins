@@ -23,7 +23,7 @@ Two lights travel around **the composer in each busy pane**. The **window border
 
 **Composer Glow renders animations outside the Codex main process.** A [dedicated worker](使用说明.md#查看发送动效的绘制模式) draws startup and send particles when available. Otherwise, the UI thread handles the drawing.
 
-Messages go out without waiting for animations. The send worker stops drawing when idle and is released when you hide the window. When macOS reports elevated memory pressure, Composer Glow pauses all effects and skips the minimum loading time. Your settings take effect again once memory pressure returns to normal and stays there.
+Messages go out without waiting for animations. The send worker stops drawing when idle and is released when you hide the window. If macOS reports a memory pressure warning while effects are running, Composer Glow checks again after half a second. A persistent warning or critical pressure pauses all effects and skips the minimum loading time. Your settings take effect again once memory pressure returns to normal and stays there.
 
 ## Startup animation
 
@@ -140,7 +140,7 @@ Open the ring menu and click **检查版本** (Check version), then **立即更�
 <summary>Automatic updates and older versions</summary>
 
 - When you follow `main`, quitting Codex normally triggers a background check and download. The next launch picks up downloaded updates. Closing a window or force-quitting skips the exit check. Pinned versions, local sources, and paused installations skip automatic checks.
-- Version 1.4.7 and later support **立即更新**. If you update to 1.5.8 while Codex is open, restart Codex once to load the updated helper. If the panel already shows 1.5.8 at launch, you’re all set.
+- Version 1.4.7 and later support **立即更新**. If you update to 1.5.9 while Codex is open, quit and reopen Codex once to load the updated memory pressure monitor. If the panel already shows 1.5.9 at launch, you’re all set.
 - On 1.4.6 or earlier, ask Codex to verify that `glow-local` follows this repository’s `main` branch, refresh the marketplace, and update `composer-glow@glow-local` in place.
 
 </details>
@@ -149,6 +149,7 @@ Open the ring menu and click **检查版本** (Check version), then **立即更�
 
 | Version | Highlights |
 | --- | --- |
+| [v1.5.9](https://github.com/ZhuoRuiBang/codex-plugins/tree/v1.5.9) | Send effects aim at the visible part of a message bubble. The classic beam follows the bubble as you scroll or the composer shrinks, reducing interruptions during brief stalls. Composer Glow rechecks memory pressure warnings after half a second. |
 | [v1.5.8](https://github.com/ZhuoRuiBang/codex-plugins/tree/v1.5.8) | Send effects can travel down toward new messages below the viewport. Running tasks skip the loading animation and minimum display time. Effects pause under memory pressure and resume automatically. Improved recovery from failed saves and interrupted updates. |
 | [v1.5.7](https://github.com/ZhuoRuiBang/codex-plugins/tree/v1.5.7) | All four thread-loading animations now support a minimum display time of 0.5 to 3 seconds. Auto keeps the default Codex timing. |
 | [v1.5.6](https://github.com/ZhuoRuiBang/codex-plugins/tree/v1.5.6) | Version checks now work after updates to the README or demo images. The panel gives separate messages for timeouts, connection problems, and release mismatches. |
