@@ -1,151 +1,144 @@
 'use strict';
 
-// Worker 只为选中的效果生成透明小图，按两倍分辨率绘制。
-function makeGlowSprites({first,second,beam,center,sendEffect,dark}) {
+// 每种配色只预绘一组小图。线程繁忙或连续发送时，页面也能直接生成同样的图层。
+function makeGlowSprites(palette,local=false) {
   function sprite(w,h,anchor,paint) {
-    const canvas=new OffscreenCanvas(w*2,h*2);
+    const canvas=local ? document.createElement('canvas') : new OffscreenCanvas(w*2,h*2);
+    if (local) { canvas.width=w*2; canvas.height=h*2; }
     const ctx=canvas.getContext('2d');
     ctx.setTransform(2,0,0,2,anchor*2,h);
     paint(ctx);
-    return {anchor,bitmap:canvas.transferToImageBitmap()};
+    return local ? {anchor,node:canvas} : {anchor,bitmap:canvas.transferToImageBitmap()};
   }
-  function glow(ctx,r,color) {
-    const g=ctx.createRadialGradient(0,0,0,0,0,r);
-    g.addColorStop(0,color);
-    g.addColorStop(1,color+'00');
-    ctx.fillStyle=g;
-    ctx.fillRect(-r,-r,2*r,2*r);
-  }
-  if (sendEffect==='portal') {
-    function tile(w,h,paint) {
-      return sprite(w,h,w/2,ctx=>paint(createGlowTrailBrush(ctx,createGlowFlare(ctx))));
-    }
-    const colors=[first,second];
-    // 前两层是门环底色，后两层是入门和出门的光点。旋转弧光和星尘在画布上叠加。
-    const rings=colors.map(ink=>tile(96,48,brush=>brush.ring(24,ink,dark,1)));
-    const heads=colors.map((ink,i)=>tile(52,52,brush=>brush.glint(0,0,i ? 4.05 : 3.65,ink,1,i ? 24 : 18)));
-    return [...rings,...heads];
-  }
-  if (sendEffect==='beam') {
-    const tail=sprite(248,60,244,ctx=>{
-      function ribbon(half,ink,alpha,bend=0) {
-        ctx.globalAlpha=alpha;
-        ctx.fillStyle=ink;
-        ctx.beginPath();
-        for (let i=0;i<=96;i++) {
-          const u=1-Math.abs(1-i/48);
-          const w=Math.sin(u*Math.PI)*(1.2-.85*u);
-          ctx.lineTo(-240*u,w*(bend+(i<48 ? half : -half)));
-        }
-        ctx.fill();
-      }
-      ribbon(23,beam,.12);
-      ribbon(14.2,second,.67,4);
-      ribbon(10,first,.98,-3.2);
-      ribbon(4.2,center,1);
-    });
-    const head=sprite(48,48,24,ctx=>{
-      glow(ctx,20,first);
-      glow(ctx,10,center);
-      ctx.lineJoin='round';
-      ctx.strokeStyle=center;
-      ctx.lineWidth=2.1;
-      ctx.beginPath();ctx.moveTo(-1,-5);ctx.lineTo(5,0);ctx.lineTo(-1,5);ctx.stroke();
-    });
-    return [tail,head];
-  }
-  // 两个不同相位的尾焰共用原来的轮廓，亮芯和外焰随飞行交替显现。
-  return [0,2.6].map(phase=>sprite(176,88,172,ctx=>{
-    glowFlame(ctx,second,160,20.8,phase,.74);
-    glowFlame(ctx,second,147.2,20,phase+.5,1);
-    glowFlame(ctx,first,129.6,18.2,phase+1.2,1);
-    ctx.translate(-1.6,0);
-    glowFlame(ctx,center,160*(.52+.08*Math.sin(phase)),11.8,phase+1.8,1);
+  if (palette.sendEffect==='portal') return makeGlowPortalSprites(palette,sprite);
+  if (palette.sendEffect==='beam') return makeGlowBeamSprites(palette,sprite);
+  // 聚气末尾的星芒逐渐融入尾焰。交替显示两个相位，电弧和速度线随弹身一起收窄。
+  const flames=[0,2.6].map(phase=>sprite(208,128,176,ctx=>{
+    ctx.translate(-18,0);
+    createGlowEnergyBrush(ctx,palette,createGlowFlare(ctx))(18,160,1,0,phase/.034,1,160);
   }));
+  const core=sprite(100,100,50,ctx=>{
+    createGlowEnergyBrush(ctx,palette,createGlowFlare(ctx))(16,0,0,0,0);
+  });
+  return [...flames,core];
 }
 
-// Worker 一次算完所有图层的关键帧。命中是精确的采样点，余焰另算。
+// 起飞前一次提交从按钮到气泡的位移、旋转、缩放和透明度。命中是精确的采样点。
 function glowSpriteFrames(plan,config) {
   const {beam,q,factor,palette}=config;
-  const {x,cy,endX,endY}=plan;
   const layers=[];
   const clamp=v=>Math.max(0,Math.min(1,v));
-  function frame(layer,offset,hx,hy,angle,sx,sy,opacity) {
-    const transform='translate3d('+hx+'px,'+hy+'px,0) rotate('+angle+'rad) scale('+Math.max(.001,sx)+','+sy+')';
-    (layers[layer] ??= []).push({offset,transform,opacity:clamp(opacity)});
+  function frame(layer,offset,hx,hy,angle,sx,sy,opacity,spin) {
+    (layers[layer] ??= []).push({offset,x:hx,y:hy,angle,sx:Math.max(.001,sx),sy,opacity:clamp(opacity),spin});
   }
+  const {x,cy,endX,endY,buttonRadius}=plan;
+  const origin={x,cy,endX,endY,buttonRadius};
+  if (beam) return {layers,split:glowBeamFrames(plan,config,frame),origin};
   if (palette.sendEffect==='portal') {
-    const route=glowPortalRoute(plan);
-    // 各层只采样可见区间，包含穿门、闪光和命中的确切时刻。
-    function sample(times,draw) {
-      for (let i=1;i<times.length;i++) {
-        const a=times[i-1], b=times[i], n=Math.ceil((b-a)/15);
-        for (let j=0;j<n;j++) draw(a+(b-a)*j/n);
-      }
-      draw(times.at(-1));
-    }
-    for (let i=0;i<2;i++) {
-      sample(i ? [176,283,310,452,route.end] : [50,182,244,340,506],ms=>{
-        const g=route.gate(i,ms), scale=g.radius/24;
-        frame(i,ms/route.end,g.x,g.y,g.angle,scale,scale,g.alpha);
-      });
-      sample(i ? [291,294,317,route.hit,route.hit+80] : [50,60,104,232,244,292],ms=>{
-        const {head,alpha}=route.comet(i,ms);
-        frame(i+2,ms/route.end,head.x,head.y,0,1,1,alpha);
-      });
-    }
-    // 显式保持透明，避免浏览器用元素的默认样式补齐首尾帧。
+    const split=glowPortalFrames(plan,frame);
     for (const frames of layers) {
       if (frames[0].offset>0) frames.unshift({...frames[0],offset:0,opacity:0});
       if (frames.at(-1).offset<1) frames.push({...frames.at(-1),offset:1,opacity:0});
     }
-    return {layers,split:route.hit/route.end};
+    return {layers,split,origin};
   }
-  const dx=endX-x, dy=endY-cy;
-  const flight=(plan.hit-plan.launch)/factor, tail=beam ? beam.trail : 108+40*q;
+  const flight=(plan.hit-plan.launch)/factor, tail=108+40*q;
   const split=flight/(flight+tail);
-  // 记录光头在两轴上的进度。起终点移动时，原弧线的固定弯曲项相消。
-  const route=beam && {x,cy,endX,endY,weights:[]};
-  const smooth=v=>{ const u=clamp(v); return u*u*(3-2*u); };
   for (let i=0;i<=32;i++) {
     const u=Math.min(1,i/24), fade=Math.max(0,(i-24)/8);
     const offset=split*u+(1-split)*fade;
-    if (beam) {
-      const t=u*beam.flight+fade*tail;
-      const a=glowBeamPosition(beam,t), b=glowBeamPosition(beam,t-tail);
-      if (!fade) route.weights.push([glowBeamX(1,a)-glowBeamX(0,a),a]);
-      const hx=x+glowBeamX(dx,a), hy=cy+dy*a;
-      const vx=hx-x-glowBeamX(dx,b), vy=dy*(a-b);
-      const angle=Math.atan2(dy*.004,glowBeamX(dx,a+.002)-glowBeamX(dx,a-.002));
-      const scale=(3+7*beam.amount)*.12;
-      frame(0,offset,hx,hy,a>b ? Math.atan2(vy,vx) : angle,Math.hypot(vx,vy)/240,scale,clamp(t/14)*(1-fade));
-      frame(1,offset,hx,hy,angle,scale,scale,1-clamp(fade*tail/Math.min(tail,60)));
-    } else {
-      const {tipX,tipY,angle,r,lift,reach,width}=glowEnergyPose(plan,u,q);
-      const sx=reach/160*(1-fade), sy=r/20*width*(1-.36*smooth(fade));
-      const alpha=lift*(1-smooth(fade)), mix=.5-.5*Math.cos(u*flight*.034);
-      for (let j=0;j<2;j++) {
-        frame(j,offset,tipX,tipY,angle,sx,sy,alpha*(j ? mix : 1-mix*mix));
-      }
-    }
+    const {tipX,tipY,angle,vx,vy,r,lift,reach,width}=glowEnergyPose(plan,u,q);
+    const collapse=fade*fade*(3-2*fade);
+    const sx=reach/160*(1-fade), sy=r/18*width*(1-.36*collapse);
+    const alpha=lift*(1-collapse), mix=.5-.5*Math.cos(u*flight*.034);
+    frame(0,offset,tipX,tipY,angle,sx,sy,alpha*(1-mix*mix));
+    frame(1,offset,tipX,tipY,angle,sx,sy,alpha*mix);
+    frame(2,offset,tipX-vx*r,tipY-vy*r,angle,r/16,r/16*width,(1-lift)*(1-collapse));
   }
-  return {layers,split,route};
+  return {layers,split,origin};
+}
+
+// 保存数值轨迹。换轨时按浏览器当前时间取样，无需读回图层样式或解析 transform。
+function glowSpriteKey({offset,x,y,angle,sx,sy,opacity,spin}) {
+  const transform='translate3d('+x+'px,'+y+'px,0) rotate('+angle+'rad) scale('+sx+','+sy+')'+
+    (spin==null ? '' : ' rotate('+spin+'rad)');
+  return {offset,transform,opacity};
+}
+
+function glowSpriteSampler(keys) {
+  let i=1;
+  return offset=>{
+    while (i<keys.length-1 && keys[i].offset<offset) i++;
+    const a=keys[i-1], b=keys[i];
+    const u=Math.max(0,Math.min(1,(offset-a.offset)/(b.offset-a.offset)));
+    const mix=(x,y)=>x+(y-x)*u;
+    return {offset,x:mix(a.x,b.x),y:mix(a.y,b.y),angle:mix(a.angle,b.angle),
+      sx:mix(a.sx,b.sx),sy:mix(a.sy,b.sy),opacity:mix(a.opacity,b.opacity),
+      spin:a.spin==null ? undefined : mix(a.spin,b.spin)};
+  };
+}
+
+// 起点沿用上次实际提交的轨迹，终点落在新气泡。两端的混合权重变化率均为零，
+// 换轨时保留原来的前进方向和速度，命中时接回新的余焰，不累积旧轨迹。
+function continueGlowSprites(previous,next,from,hit,orientation,aim,rebase) {
+  const matrix=value=>value && value!=='none' ? new DOMMatrix(value) : new DOMMatrix();
+  const inverse=(aim!==orientation || rebase) && matrix(aim).inverse();
+  const relative=inverse && inverse.multiply(matrix(orientation));
+  const turn=relative && Math.atan2(relative.b,relative.a);
+  const flip=relative && relative.a*relative.d-relative.b*relative.c<0;
+  return next.map((keys,i)=>{
+    const before=glowSpriteSampler(previous[i]), after=glowSpriteSampler(keys);
+    // 保留穿门等精确时刻。即将命中时，即使原采样点已经用尽也能从当前位置接出。
+    const offsets=new Set([from,hit]);
+    for (let j=1;j<4;j++) offsets.add(from+(hit-from)*j/4);
+    for (const key of keys) if (key.offset>from) offsets.add(key.offset);
+    const path=[];
+    for (const offset of [...offsets].sort((a,b)=>a-b)) {
+      const pose=after(offset);
+      if (offset<hit) {
+        const old=before(offset);
+        if (relative) {
+          // 整层换向或镜像后，旧位置先投影到新局部坐标，保持屏幕上的位置不变。
+          const {x,y,angle}=old, {a,b,c,d,e,f}=relative;
+          // 旧滚动层的位移随航程增长。把它沿屏幕 Y 轴投到新坐标后再平滑换轨。
+          const shift=rebase*offset/hit;
+          old.x=a*x+c*y+e+inverse.c*shift;
+          old.y=b*x+d*y+f+inverse.d*shift;
+          old.angle=turn+(flip ? -angle : angle);
+        }
+        const u=(offset-from)/(hit-from), weight=u*u*(3-2*u);
+        const delta=pose.angle-old.angle;
+        pose.angle=old.angle+Math.atan2(Math.sin(delta),Math.cos(delta))*weight;
+        for (const key of ['x','y','sx','sy','opacity']) pose[key]=old[key]+(pose[key]-old[key])*weight;
+      }
+      // 跨过 ±π 时保持短向旋转，避免光头和尾迹突然转一整圈。
+      if (path.length) pose.angle+=Math.round((path.at(-1).angle-pose.angle)/(2*Math.PI))*2*Math.PI;
+      path.push(pose);
+    }
+    return path;
+  });
 }
 
 // DOM 只接管已完成的位图。动画结束后复用画布，不在发送时读回像素或创建大图集。
-function glowSpriteNode({bitmap,anchor}) {
-  const node=document.createElement('canvas');
-  node.width=bitmap.width;
-  node.height=bitmap.height;
+function glowSpriteNode({bitmap,anchor,node=document.createElement('canvas')}) {
+  if (bitmap) {
+    node.width=bitmap.width;
+    node.height=bitmap.height;
+    node.getContext('bitmaprenderer').transferFromImageBitmap(bitmap);
+  }
   const mid=node.height/4;
   Object.assign(node.style,{position:'absolute',left:-anchor+'px',top:-mid+'px',
     width:node.width/2+'px',height:mid*2+'px',maxWidth:'none',maxHeight:'none',
-    transformOrigin:anchor+'px '+mid+'px',pointerEvents:'none'});
-  node.getContext('bitmaprenderer').transferFromImageBitmap(bitmap);
+    transformOrigin:anchor+'px '+mid+'px',pointerEvents:'none',opacity:'0'});
   return node;
 }
 
-function playGlowSprites(nodes,{layers,split,route},plan,layer) {
+function playGlowSprites(nodes,frames,plan,config,layer,delay) {
+  // 预绘回包前可能已找到正式气泡，首次挂载就使用最新坐标。
+  if (!frames || Object.keys(frames.origin).some(key=>frames.origin[key]!==plan[key]))
+    frames=glowSpriteFrames(plan,config);
+  const {split}=frames;
+  let layers=frames.layers, orientation=layer.style.transform;
   if (!nodes?.length || nodes.length!==layers.length || nodes[0].parentNode) return;
   const clip=document.createElement('div');
   clip.className='cg-flight cg-projectile';
@@ -155,49 +148,100 @@ function playGlowSprites(nodes,{layers,split,route},plan,layer) {
     zIndex:'2147483644'});
   const tracks=[];
   const duration=(plan.hit-plan.launch)/split;
-  // 光头和光带保留原来的合成动画。只在端点变化时给共同的父层补一条位移轨道，
-  // 即使随后页面繁忙，也会沿最新的路径一直走到气泡，再停在最终偏移量上。
-  const carrier=route ? document.createElement('div') : clip;
-  let correction;
-  function retarget() {
-    const x=plan.x-route.x, y=plan.cy-route.cy;
-    const dx=plan.endX-route.endX-x, dy=plan.endY-route.endY-y;
-    if (!correction && !x && !y && !dx && !dy) return true;
-    const transform=route.weights.map(([px,py])=>'translate3d('+(x+dx*px)+'px,'+(y+dy*py)+'px,0)');
+  let clipTop=plan.endY;
+  function trim(top) {
+    clipTop=top;
+    clip.style.clipPath=top==null ? 'none' : 'inset('+(top-1)+'px 0 -100% 0)';
+  }
+  // 列表快速往按钮方向移动时，滚动补偿可能超过弹头自身的前进量。
+  // 只扣去倒退的部分，剩余航程内线性还原，命中时修正量必为零。
+  let correction,bias=0,lastTime,lastY,lastScroll;
+  function correct(p,dy) {
+    // 只提交剩下这段位移。临近命中时不把修正量反推成很大的起始偏移。
+    const transform='translateY('+dy+'px)';
+    const keys=[{offset:0,transform},{offset:p,transform},{offset:1,transform:'translateY(0px)'}];
     try {
-      if (correction) correction.effect.setKeyframes({transform});
+      if (correction) correction.effect.setKeyframes(keys);
       else {
-        correction=carrier.animate({transform},{duration:plan.hit-plan.launch,fill:'both'});
-        tracks.push(correction);
-        correction.startTime=plan.launch;
+        correction=clip.animate(keys,{duration:duration*split});
+        correction.startTime=tracks[0].startTime+delay;
       }
-      clip.style.clipPath='inset('+(plan.endY-1)+'px 0 -100% 0)';
+      bias=dy/(1-p);
+      return true;
+    } catch {
+      correction?.cancel();
+      correction=null;
+      bias=0;
+      return false;
+    }
+  }
+  function followScroll(scroll) {
+    const clock=tracks[0], time=clock.currentTime-delay, flight=duration*split;
+    if (time<=0 || time>=flight || clock.startTime==null) return;
+    const p=time/flight;
+    const head=config.beam ? 4 : config.palette.sendEffect==='portal' ? (p<.55 ? 8 : 9) : 0;
+    const y=glowSpriteSampler(layers[head])(time/duration).y+scroll*p;
+    let screenY=y+bias*(1-p);
+    // 气泡已越过弹头时允许转向。长任务过后以合成器已播到的位置为准，避免拉回旧帧。
+    if (scroll>lastScroll && time>lastTime && time-lastTime<64 && screenY>lastY) {
+      const remaining=(time-lastTime)/(flight-lastTime);
+      const limit=lastY+Math.max(0,plan.endY+scroll-lastY)*remaining;
+      if (screenY>limit+.25 && correct(p,limit-y)) screenY=limit;
+    }
+    lastTime=time;
+    lastY=screenY;
+    lastScroll=scroll;
+  }
+  function retarget(now,rebase=0) {
+    try {
+      const next=glowSpriteFrames(plan,config);
+      const time=tracks[0].currentTime;
+      const from=(time==null ? now-plan.launch : time-delay)/duration;
+      const aim=layer.style.transform;
+      if (from>0 && from<split) {
+        next.layers=continueGlowSprites(layers,next.layers,from,split,orientation,aim,rebase);
+        // 新气泡可能已移动到弹头下方。续飞过程中不能被新的裁剪边界截断。
+        trim(aim!==orientation || rebase || clipTop==null ? null : Math.min(clipTop,plan.endY));
+      } else trim(plan.endY);
+      tracks.forEach((track,i)=>track.effect.setKeyframes(next.layers[i].map(glowSpriteKey)));
+      // 滚动范围变化时，旧位移已计入续飞轨迹。上一帧的读数也要换到新原点，
+      // 否则恰好跨过这帧的快速滚动会漏掉一次修正。
+      if (rebase && lastScroll!=null) lastScroll-=rebase;
+      if (aim!==orientation) {
+        lastScroll=undefined;
+        correction?.cancel();
+        correction=null;
+        bias=0;
+      }
+      layers=next.layers;
+      orientation=aim;
       return true;
     } catch { return false; }
   }
   function stop() {
+    correction?.cancel();
     for (const track of tracks) track.cancel();
-    if (carrier!==clip) carrier.replaceChildren();
     clip.remove();
     clip.replaceChildren();
   }
   try {
-    if (route) {
-      carrier.style.position='absolute';
-      carrier.style.inset='0';
-      clip.append(carrier);
-    }
-    carrier.append(...nodes);
+    clip.append(...nodes);
     layer.append(clip);
     for (const [i,node] of nodes.entries()) {
-      const track=node.animate(layers[i],{duration,fill:'both'});
-      tracks.push(track);
-      track.startTime=plan.launch;
+      tracks.push(node.animate(layers[i].map(glowSpriteKey),{duration,delay,fill:'forwards'}));
     }
   } catch { stop(); return; }
-
-  if (route && !retarget()) return stop();
-  return {stop,retarget:route ? retarget : null};
+  const clock=tracks[0];
+  // ready 可能在耗时的布局任务末尾才执行，此时文档时钟仍指向旧帧。
+  // 仅在尚未走出起飞首帧时跳过这段等待，已在合成器上播放的航程不倒回。
+  function alignStart(now) {
+    const elapsed=clock.currentTime;
+    if (elapsed==null || elapsed>delay+24 || now-clock.startTime-elapsed<80) return clock.startTime;
+    const start=now-elapsed;
+    for (const track of tracks) track.startTime=start;
+    return start;
+  }
+  return {stop,retarget,followScroll,clock,alignStart,land:()=>trim(plan.endY)};
 }
 
 function createGlowSpriteCache() {
@@ -238,20 +282,14 @@ function createGlowSpriteCache() {
   function prepare(worker,config,plan,begin) {
     const entry=preload(worker,config.palette);
     function mount(frames) {
-      if (config.beam && Element.prototype.animate) return layer=>{
-        // 连续发送或线程忙时也让浏览器独立播放光束。临时素材随本次飞行释放。
-        let nodes=entry?.nodes, sprites;
+      if (!Element.prototype.animate) return null;
+      return (layer,delay)=>{
         try {
-          if (!nodes?.length || nodes[0].parentNode) {
-            sprites=makeGlowSprites(config.palette);
-            nodes=sprites.map(glowSpriteNode);
-          }
-          return playGlowSprites(nodes,frames || glowSpriteFrames(plan,config),plan,layer);
+          let nodes=entry?.nodes;
+          if (!nodes?.length || nodes[0].parentNode) nodes=makeGlowSprites(config.palette,true).map(glowSpriteNode);
+          return playGlowSprites(nodes,frames,plan,config,layer,delay);
         } catch { return; }
-        finally { if (sprites) for (const {bitmap} of sprites) bitmap.close(); }
       };
-      const nodes=entry?.nodes;
-      return frames && nodes?.length ? layer=>playGlowSprites(nodes,frames,plan,layer) : null;
     }
     if (!entry || entry.nodes===null || entry.nodes?.[0]?.parentNode) return begin(mount());
     entry.requested++;
@@ -263,7 +301,7 @@ function createGlowSpriteCache() {
       // 预绘和关键帧由同一个 Worker 按顺序返回，首次切换效果也能用上位图。
       begin(mount(frames));
     }
-    // 只等待视觉素材，不阻塞消息提交。超过 48ms 时直接使用本地可用的绘制路径。
+    // 只等待视觉素材，不阻塞消息提交。超过 48ms 时页面直接补齐缺少的素材或轨迹。
     const timer=setTimeout(finish,48);
     pending.set(motion,finish);
     try { worker.postMessage({motion,config,plan}); }

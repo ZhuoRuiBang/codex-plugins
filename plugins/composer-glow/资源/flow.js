@@ -104,10 +104,11 @@ function watchGlowFlow(appearance, onIdle) {
     // 汇合时让整组光点一起淡出，重叠区域的亮度保持不变。
     const fade = [{ opacity:1 }, { offset:half / length, opacity:1 }, { opacity:0 }];
     const keys = [fade, tails, heads, tails, heads];
-    // 单侧路程很短时，给分流和汇合多留一点时间。长气泡保持原速。
+    // 短消息留足分流时间。长消息加快整条路径，默认倍速下最长约两秒，仍走到顶部中央。
     const compact = Math.max(0, Math.min(1, (230 - half) / 130));
     const travel = Math.max(440, 1000 * length / 840) / .65;
-    lastPass = { w, h, r, keys, trail, baseDuration:travel + 260 * compact };
+    const bounded = travel <= 1050 ? travel : 1400 - 350 * Math.exp((1050 - travel) / 350);
+    lastPass = { w, h, r, keys, trail, baseDuration:bounded + 260 * compact };
     return lastPass;
   }
 
@@ -173,7 +174,7 @@ function watchGlowFlow(appearance, onIdle) {
     borderStarts.set(surface, start);
     function prime() {
       if (borderStarts.get(surface) !== start || !taskButton(surface)) return;
-      // 画布交给绘制线程后就准备彩边，避免 animationstart 也被页面长任务推迟。
+      // 确定起飞时刻后就准备彩边，避免 animationstart 也被页面长任务推迟。
       // 已流动的输入框由 track 去重，不重置进度。晚出现的按钮仍由事件接管。
       const before = probe && performance.now();
       for (const animation of surface.getAnimations({ subtree:true })) track(animation);
@@ -310,23 +311,31 @@ function watchGlowFlow(appearance, onIdle) {
     style.setProperty('--cg-lilac', colors.second);
     style.setProperty('--cg-center', colors.center || '#fff');
     style.setProperty('--cg-width', colors.width + 'px');
-    let route, scrollTrack;
+    let route, scrollTrack, retry, scrollRange, trimTop = 0, trimBottom = 0;
     const resize = new ResizeObserver(([{ contentRect }]) => {
-      // 旧节点隐藏或被移除时由可见性回调接手，避免提前取消新气泡的绕边。
       if (light.isConnected && contentRect.width && contentRect.height) attach(light.parentElement);
+      else reconnect();
     });
     const visibility = new IntersectionObserver(entries => {
       if (!passes.has(entry) || entries.at(-1).isIntersecting) return;
-      // 命中前滚出视口可以等它滚回。光层本身被重绘移除时则立即接回，保留命中时间。
-      if (light.isConnected && performance.now() < impactTime) return;
-      // 宿主可能替换整个气泡，也可能只重写内容。复用原光层和进度，真正滚出视口才收尾。
-      const sample = getBubble(performance.now(), impactTime);
-      // 飞行中临时气泡可能先卸载、下一帧才换成正式气泡。由飞行跟踪负责限时重接或取消。
-      if (sample === null) return;
-      const next = sample?.target;
-      if (!next || light.parentElement === next) return stop();
-      attach(next);
+      reconnect();
     });
+    // 碎光结束后，绕边仍可能遇到临时气泡卸载。只在节点丢失时复用发送跟踪的重接期限。
+    function reconnect() {
+      if (!passes.has(entry) || retry) return;
+      retry = requestAnimationFrame(time => {
+        retry = 0;
+        const sample = getBubble(time, impactTime);
+        if (sample === null) return reconnect();
+        if (!sample?.target?.isConnected) {
+          if (sample && time < impactTime) return;
+          return stop();
+        }
+        // 命中前由飞行决定是否落地。命中后只露出上半截也要让光点沿剩余边框走完。
+        if (time >= impactTime && sample.outside && !sample.partial) return stop();
+        attach(sample.target);
+      });
+    }
     function schedule(hit) {
       impactTime = hit;
       for (const track of tracks) track.startTime = hit;
@@ -334,6 +343,7 @@ function watchGlowFlow(appearance, onIdle) {
     }
     function stop() {
       if (!passes.delete(entry)) return;
+      cancelAnimationFrame(retry);
       resize.disconnect();
       visibility.disconnect();
       scrollTrack?.cancel();
@@ -342,21 +352,34 @@ function watchGlowFlow(appearance, onIdle) {
       light.remove();
       if (!passes.size) onIdle?.();
     }
+    // 队列独立滚动时，绕边层与弹体共用可见范围。比例相对行高，避免入场缩放改变裁剪量。
+    function fitRow({ trimTop:top = 0, trimBottom:bottom = 0 }) {
+      if (top === trimTop && bottom === trimBottom) return;
+      trimTop = top;
+      trimBottom = bottom;
+      style.top = top ? top * 100 + '%' : '';
+      style.bottom = bottom ? bottom * 100 + '%' : '';
+    }
     function attach(target) {
       if (!passes.has(entry)) return;
       if (!target) return stop();
       // 与输入框一样按局部尺寸生成路径。滚动和 transform 不改变布局尺寸。
-      const w = target.clientWidth, h = target.clientHeight;
-      if (!w || !h) return stop();
+      fitRow(getBubble()?.rect || {});
+      const w = target.clientWidth, height = target.clientHeight;
+      const h = height * (1 - trimTop - trimBottom);
+      if (!w || !h) return performance.now() < impactTime + 100 ? reconnect() : stop();
       const moved = light.parentElement !== target;
-      if (!moved && route.w === w && route.h === h) return;
       const css = getComputedStyle(target);
       const r = radiusFor(css.borderTopLeftRadius, w, h);
-      const range = css.overflowY === 'auto' || css.overflowY === 'scroll' ? target.scrollHeight - h : 0;
+      const range = css.overflowY === 'auto' || css.overflowY === 'scroll' ? target.scrollHeight - height : 0;
       if (moved) {
+        visibility.unobserve(light);
         visibility.takeRecords();
         target.append(light);
+        visibility.observe(light);
       }
+      if (!moved && scrollRange === range && route?.w === w && route.h === h && route.r === r) return;
+      scrollRange = range;
       // 只有气泡本身能滚动时才抵消正文的位移。由浏览器同步，不监听对话滚动。
       scrollTrack?.cancel();
       if (range > 0 && typeof ScrollTimeline === 'function') {
@@ -380,14 +403,17 @@ function watchGlowFlow(appearance, onIdle) {
         for (const el of [light, ...light.querySelectorAll('i')])
           tracks.push(el.animate(keys[tracks.length], { duration, easing:'linear' }));
         schedule(impactTime);
-        tracks[0].onfinish = tracks[0].oncancel = stop;
+        tracks[0].onfinish = () => { if (tracks[0]?.playState === 'finished') stop(); };
+        tracks[0].oncancel = stop;
         resize.observe(light, { box:'border-box' });
-        visibility.observe(light);
       }
     }
     passes.add(entry);
     attach(getBubble()?.target);
-    return { stop, schedule, attach, get startTime() { return tracks[0]?.startTime; } };
+    return { stop, schedule, attach, fitRow,
+      get startTime() { return tracks[0]?.startTime; },
+      get running() { return tracks[0]?.currentTime > 0; }
+    };
   }
   function syncIteration(loop) {
     if (!distances || !loop?.route) return;

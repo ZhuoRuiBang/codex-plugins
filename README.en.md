@@ -140,7 +140,7 @@ Open the ring menu and click **检查版本** (Check version), then **立即更�
 <summary>Automatic updates and older versions</summary>
 
 - When you follow `main`, quitting Codex normally triggers a background check and download. The next launch picks up downloaded updates. Closing a window or force-quitting skips the exit check. Pinned versions, local sources, and paused installations skip automatic checks.
-- Version 1.4.7 and later support **立即更新**. If you update to 1.5.9 while Codex is open, quit and reopen Codex once to load the updated memory pressure monitor. If the panel already shows 1.5.9 at launch, you’re all set.
+- Version 1.4.7 and later support **立即更新**. You can update from 1.5.9 to 1.5.10 while Codex is open. If you’re upgrading from 1.5.8 or earlier and see **下次启动生效**, quit and reopen Codex once.
 - On 1.4.6 or earlier, ask Codex to verify that `glow-local` follows this repository’s `main` branch, refresh the marketplace, and update `composer-glow@glow-local` in place.
 
 </details>
@@ -149,6 +149,7 @@ Open the ring menu and click **检查版本** (Check version), then **立即更�
 
 | Version | Highlights |
 | --- | --- |
+| [v1.5.10](https://github.com/ZhuoRuiBang/codex-plugins/tree/v1.5.10) | Fixed missing launch and border animations for queued messages. All three effects move more smoothly as you scroll, the composer shrinks, or the app briefly stalls. On large bubbles, the two lights travel faster around the edges and meet at the top center. |
 | [v1.5.9](https://github.com/ZhuoRuiBang/codex-plugins/tree/v1.5.9) | Send effects aim at the visible part of a message bubble. The classic beam follows the bubble as you scroll or the composer shrinks, reducing interruptions during brief stalls. Composer Glow rechecks memory pressure warnings after half a second. |
 | [v1.5.8](https://github.com/ZhuoRuiBang/codex-plugins/tree/v1.5.8) | Send effects can travel down toward new messages below the viewport. Running tasks skip the loading animation and minimum display time. Effects pause under memory pressure and resume automatically. Improved recovery from failed saves and interrupted updates. |
 | [v1.5.7](https://github.com/ZhuoRuiBang/codex-plugins/tree/v1.5.7) | All four thread-loading animations now support a minimum display time of 0.5 to 3 seconds. Auto keeps the default Codex timing. |

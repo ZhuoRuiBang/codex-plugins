@@ -47,6 +47,85 @@ function glowBeamPosition(beam,ms,span=1) {
   return (lo+(s-lengths[lo])/(lengths[hi]-lengths[lo]))/segments;
 }
 
+function makeGlowBeamSprites({first,second,beam,center},sprite) {
+  // 把伴飞粒子分成三簇，按前、中、后段错开。每簇共用一张小图和一条轨道。
+  const colors=[first,second,beam,center];
+  const strands=Array.from({length:3},(_,group)=>sprite(32,64,28,ctx=>{
+    ctx.lineCap='round';
+    for (let j=0;j<4;j++) {
+      const i=group*4+j;
+      const x=-((i*17)%11), y=Math.sin(i*2.4)*(.4+.6*((i*7)%11)/10)*30;
+      ctx.strokeStyle=colors[j];
+      ctx.lineWidth=i%3===0 ? 1.9 : 1.1;
+      ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x-6-(i*5)%9,y*.92);ctx.stroke();
+    }
+  }));
+  const tail=sprite(248,60,244,ctx=>{
+    function ribbon(half,ink,alpha,bend=0) {
+      ctx.globalAlpha=alpha;
+      ctx.fillStyle=ink;
+      ctx.beginPath();
+      for (let i=0;i<=96;i++) {
+        const u=1-Math.abs(1-i/48);
+        const w=Math.sin(u*Math.PI)*(1.2-.85*u);
+        ctx.lineTo(-240*u,w*(bend+(i<48 ? half : -half)));
+      }
+      ctx.fill();
+    }
+    ribbon(23,beam,.12);
+    ribbon(14.2,second,.67,4);
+    ribbon(10,first,.98,-3.2);
+    ribbon(4.2,center,1);
+  });
+  const head=sprite(48,48,24,ctx=>{
+    function glow(r,color) {
+      const g=ctx.createRadialGradient(0,0,0,0,0,r);
+      g.addColorStop(0,color);
+      g.addColorStop(1,color+'00');
+      ctx.fillStyle=g;
+      ctx.fillRect(-r,-r,2*r,2*r);
+    }
+    glow(20,first);
+    glow(10,center);
+    ctx.lineJoin='round';
+    ctx.strokeStyle=center;
+    ctx.lineWidth=2.1;
+    ctx.beginPath();ctx.moveTo(-1,-5);ctx.lineTo(5,0);ctx.lineTo(-1,5);ctx.stroke();
+  });
+  return [...strands,tail,head];
+}
+
+function glowBeamFrames(plan,{beam},frame) {
+  const {x,cy,endX,endY}=plan, dx=endX-x, dy=endY-cy;
+  const {flight,trail,amount,launchRate}=beam, split=flight/(flight+trail);
+  const clamp=v=>Math.max(0,Math.min(1,v));
+  const scale=(3+7*amount)*.12;
+  for (let i=0;i<=32;i++) {
+    const u=Math.min(1,i/24), fade=Math.max(0,(i-24)/8);
+    const offset=split*u+(1-split)*fade, t=u*flight+fade*trail;
+    const a=glowBeamPosition(beam,t), b=glowBeamPosition(beam,t-trail);
+    const hx=x+glowBeamX(dx,a), hy=cy+dy*a;
+    const vx=hx-x-glowBeamX(dx,b), vy=dy*(a-b);
+    const angle=Math.atan2(dy*.004,glowBeamX(dx,a+.002)-glowBeamX(dx,a-.002));
+    frame(3,offset,hx,hy,a>b ? Math.atan2(vy,vx) : angle,Math.hypot(vx,vy)/240,scale,clamp(t/14)*(1-fade));
+    frame(4,offset,hx,hy,angle,scale,scale,1-clamp(fade*trail/Math.min(trail,60)));
+    // 伴飞粒子也沿弧长表加速，只取一半采样点。拖尾随局部速度拉长，横向随字数展开。
+    if (i%2) continue;
+    for (let j=0;j<3;j++) {
+      const lag=j*34/launchRate, span=.88-j*.24;
+      const v=clamp((t-lag)/(flight+55/launchRate));
+      const p=glowBeamPosition(beam,v*flight,span);
+      const prev=glowBeamPosition(beam,v*flight-(10+12*amount)/launchRate,span);
+      const px=glowBeamX(dx,p), tx=px-glowBeamX(dx,prev), ty=dy*(p-prev);
+      const length=Math.min(2,.35+Math.hypot(tx,ty)/10);
+      const spread=.35+(.15+.8*amount)*Math.sin(v*1.8);
+      frame(j,offset,x+px,cy+dy*p,p>prev ? Math.atan2(ty,tx) : angle,length,spread,
+        Math.sin(v*Math.PI)*.88*(1-fade));
+    }
+  }
+  return split;
+}
+
 function createGlowBeamPainter(ctx, { palette, beam }, mark, flare, clamp) {
   const { flight, amount, launchRate, trail, tailEnd }=beam;
   const positionAt=(ms,span)=>glowBeamPosition(beam,ms,span);
@@ -108,7 +187,7 @@ function createGlowBeamPainter(ctx, { palette, beam }, mark, flare, clamp) {
   const strandDuration=flight+55/launchRate, strandTrail=(10+12*amount)/launchRate;
   return function paintBeam(plan,now,sinceImpact) {
     const { x:ox,cy:oy,endX,endY,pad }=plan;
-    if (sinceImpact<tailEnd) {
+    if (!plan.hybrid && sinceImpact<tailEnd) {
       // 保留原弧长表的加速进度，光头、拖尾和伴飞粒子一起映射到当前两端。
       const dx=endX-ox, travel=oy-endY;
       const pathX=p=>glowBeamX(dx,p), pathY=p=>-travel*p;
@@ -134,7 +213,7 @@ function createGlowBeamPainter(ctx, { palette, beam }, mark, flare, clamp) {
         ctx.strokeStyle=s.ink;ctx.lineWidth=s.size;
         ctx.beginPath();ctx.moveTo(px,pathY(p));ctx.lineTo(tx,ty);ctx.stroke();
       }
-      if (!plan.hybrid && a>tail && dissolve>0) {
+      if (a>tail && dissolve>0) {
         for (let i=0;i<=steps;i++) {
           const p=a+(tail-a)*i/steps;
           xs[i]=pathX(p);
@@ -147,17 +226,15 @@ function createGlowBeamPainter(ctx, { palette, beam }, mark, flare, clamp) {
         ribbon(half,blue,.98*dissolve,-4*amount);
         ribbon(half*.42,white,dissolve);
       }
-      if (!plan.hybrid) {
-        const core=clamp(-y/24)*(1-clamp(sinceImpact/60));
-        flare(hx,y,half*2,half*2,blue,.85*core);
-        flare(hx,y,half*.95,half,white,core);
-        ctx.save();
-        ctx.translate(hx,y);
-        ctx.rotate(Math.atan2(pathX(a+.002)-pathX(a-.002),.004*travel));
-        ctx.strokeStyle=white;ctx.lineWidth=2.1;ctx.globalAlpha=1-clamp((a-.65)/.35);ctx.lineJoin='round';
-        ctx.beginPath();ctx.moveTo(-5,1);ctx.lineTo(0,-5);ctx.lineTo(5,1);ctx.stroke();
-        ctx.restore();
-      }
+      const core=clamp(-y/24)*(1-clamp(sinceImpact/60));
+      flare(hx,y,half*2,half*2,blue,.85*core);
+      flare(hx,y,half*.95,half,white,core);
+      ctx.save();
+      ctx.translate(hx,y);
+      ctx.rotate(Math.atan2(pathX(a+.002)-pathX(a-.002),.004*travel));
+      ctx.strokeStyle=white;ctx.lineWidth=2.1;ctx.globalAlpha=1-clamp((a-.65)/.35);ctx.lineJoin='round';
+      ctx.beginPath();ctx.moveTo(-5,1);ctx.lineTo(0,-5);ctx.lineTo(5,1);ctx.stroke();
+      ctx.restore();
       ctx.restore();
       // 光头总在拖尾和伴飞粒子上方。只清除这一帧经过的区域，避免逐帧擦除整个航程。
       mark(ox+left-margin,oy+y-margin,ox+right+margin,oy+bottom+margin);
